@@ -43,6 +43,7 @@ import { getObservationStore, initObservationStore, type ObservationStore, type 
 import { countTextTokens } from '../compact/token-budget.js';
 import { extractEntities, enrichConcepts } from './entity-extractor.js';
 import { getEmbeddingProvider, isEmbeddingExplicitlyDisabled, validateEmbeddingInput } from '../embedding/provider.js';
+import { semanticVectorKey } from '../search/semantic-index.js';
 import { sanitizeCredentials } from './secret-filter.js';
 import { enqueueClaimDerivation, enqueueObservationQualification } from '../runtime/lifecycle.js';
 import { canManageObservation, resolveObservationVisibility } from './visibility.js';
@@ -338,13 +339,22 @@ async function enqueueObservationDerivedWork(tx: StoreTransaction, observation: 
       payload: { observationId: observation.id },
     });
   }
+  await enqueueObservationProjectionWork(tx, observation);
+  return true;
+}
+
+/** Register a recoverable projection for any canonical observation mutation. */
+async function enqueueObservationProjectionWork(
+  tx: StoreTransaction,
+  observation: Observation,
+): Promise<void> {
+  if (!tx.enqueueMaintenanceJob) return;
   await tx.enqueueMaintenanceJob({
     projectId: observation.projectId,
     kind: 'observation-project',
     dedupeKey: 'observation-project:' + observation.id,
     payload: { observationId: observation.id },
   });
-  return true;
 }
 
 function isVectorCompatibleWithCurrentIndex(embedding: number[] | null): boolean {
@@ -1110,6 +1120,7 @@ export async function updateObservationAdmission(input: {
       const next = apply(current);
       if (!next) return;
       await tx.update(next);
+      await enqueueObservationProjectionWork(tx, next);
       updated = next;
     });
   } else {
@@ -1131,6 +1142,10 @@ export async function updateObservationAdmission(input: {
     });
   } catch {
     // SQLite is canonical. The next index hydration repairs a missed update.
+  }
+
+  if (await persistEvidenceCard(updated)) {
+    await acknowledgeObservationProjection(updated);
   }
 
   if (updated.admissionState === 'qualified' && resolveObservationVisibility(updated) === 'project') {
@@ -1215,11 +1230,18 @@ export async function resolveObservations(
   if (projectDir && resolved.length > 0) {
     const store = getObservationStore();
     await store.atomic(async (tx) => {
-      await Promise.all(changed.map((observation) => tx.update(observation)));
+      await Promise.all(changed.map(async (observation) => {
+        await tx.update(observation);
+        await enqueueObservationProjectionWork(tx, observation);
+      }));
     });
   }
 
-  for (const observation of changed) await persistEvidenceCard(observation);
+  for (const observation of changed) {
+    if (await persistEvidenceCard(observation)) {
+      await acknowledgeObservationProjection(observation);
+    }
+  }
 
   return { resolved, notFound };
 }
@@ -1465,9 +1487,9 @@ export async function prepareSearchIndex(options: { skipCachedVectors?: boolean 
       for (const projectId of projects) {
         const projectObservations = await store.loadByProject(projectId);
         for (const observation of projectObservations) {
-          if (!persistedIds?.has(observation.id)) markVectorMissing(observation.id, observation.projectId);
+          if (!persistedIds?.has(semanticVectorKey(observation.projectId, observation.id))) markVectorMissing(observation.id, observation.projectId);
         }
-        if (projectObservations.some((observation) => !persistedIds?.has(observation.id))) {
+        if (projectObservations.some((observation) => !persistedIds?.has(semanticVectorKey(observation.projectId, observation.id)))) {
           queueVectorBackfill(projectId);
         }
       }
@@ -1494,7 +1516,7 @@ export async function prepareSearchIndex(options: { skipCachedVectors?: boolean 
         // Queue ALL statuses for vector backfill — status filtering happens at query time,
         // not at index time. Omitting non-active observations here would permanently
         // exclude resolved/archived memories from hybrid search after restart.
-        if (!hasObservationVector(obs.projectId, obs.id) && !persistedSemanticIds?.has(obs.id)) {
+        if (!hasObservationVector(obs.projectId, obs.id) && !persistedSemanticIds?.has(semanticVectorKey(obs.projectId, obs.id))) {
           markVectorMissing(obs.id, obs.projectId);
           projectsWithMissingVectors.add(obs.projectId);
         }

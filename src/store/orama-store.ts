@@ -28,12 +28,15 @@ import { maybeExpandSearchQuery } from '../search/query-expansion.js';
 import { parseRerankTimeoutMs, shouldAttemptHttpRerank, shouldAttemptLlmRerank } from '../rerank/policy.js';
 import { withTimeout, withTimeoutSignal } from '../timeout.js';
 import { getObservationStore } from './obs-store.js';
+import { getResolvedConfig } from '../config/resolved-config.js';
+import { isCjkHeavyQuery } from '../config/retrieval-strategy.js';
 import { createSemanticDerivedView } from '../search/semantic-view.js';
 import { createRetrievalPlan, type RetrievalReceipt } from '../core/retrieval-contracts.js';
 import {
   createSemanticIndexProfile,
   searchSemanticVectors,
-  listSemanticVectorIds,
+  listSemanticVectorKeys,
+  semanticVectorKey,
   type SemanticIndexProfile,
   type SemanticVectorRecord,
 } from '../search/semantic-index.js';
@@ -41,7 +44,9 @@ import {
   embeddingHealthReceipt,
   sanitizeDerivedViewFailureReason,
   type RetrievalDerivedViews,
+  type RetrievalDerivedViewReceipt,
 } from '../search/derived-view-receipt.js';
+import { DerivedViewRegistry } from '../core/derived-view-registry.js';
 
 let db: AnyOrama | null = null;
 let dbInitPromise: Promise<AnyOrama> | null = null;
@@ -67,6 +72,7 @@ export interface SearchDiagnostics extends RetrievalReceipt {
   rawCandidateCount: number;
 }
 const lastSearchDiagnosticsByProject = new Map<string, SearchDiagnostics>();
+const searchDerivedViewRegistry = new DerivedViewRegistry<RetrievalDerivedViewReceipt>();
 export interface SearchExecution {
   entries: IndexEntry[];
   diagnostics: SearchDiagnostics;
@@ -99,15 +105,22 @@ export function getLastSearchDiagnostics(projectId?: string): SearchDiagnostics 
  * remains owned by the request that actually needs semantic search.
  */
 export function getSearchDerivedViews(): RetrievalDerivedViews {
-  const views: RetrievalDerivedViews = {};
+  return searchDerivedViewRegistry.snapshot() as RetrievalDerivedViews;
+}
+
+searchDerivedViewRegistry.register('fts', readFtsDerivedViewReceipt);
+searchDerivedViewRegistry.register('orama', readOramaDerivedViewReceipt);
+searchDerivedViewRegistry.register('embedding', readEmbeddingDerivedViewReceipt);
+
+function readFtsDerivedViewReceipt(): RetrievalDerivedViewReceipt {
   const store = getOptionalObservationStore();
   if (store) {
     try {
       const generation = store.getGeneration();
       if (store.hasLexicalIndex?.()) {
-        views.fts = { generation, freshness: 'current', rebuildStatus: 'idle' };
+        return { generation, freshness: 'current', rebuildStatus: 'idle' };
       } else {
-        views.fts = {
+        return {
           generation,
           freshness: 'unknown',
           rebuildStatus: 'unavailable',
@@ -117,21 +130,22 @@ export function getSearchDerivedViews(): RetrievalDerivedViews {
         };
       }
     } catch (error) {
-      views.fts = {
+      return {
         freshness: 'unknown',
         rebuildStatus: 'failed',
         failureReason: sanitizeDerivedViewFailureReason(error instanceof Error ? error.message : String(error)),
       };
     }
-  } else {
-    views.fts = {
-      freshness: 'unknown',
-      rebuildStatus: 'unavailable',
-      failureReason: 'observation store is not initialized',
-    };
   }
+  return {
+    freshness: 'unknown',
+    rebuildStatus: 'unavailable',
+    failureReason: 'observation store is not initialized',
+  };
+}
 
-  views.orama = db
+function readOramaDerivedViewReceipt(): RetrievalDerivedViewReceipt {
+  return db
     ? { generation: dbGeneration, freshness: 'current', rebuildStatus: 'idle' }
     : {
       generation: dbGeneration,
@@ -139,7 +153,9 @@ export function getSearchDerivedViews(): RetrievalDerivedViews {
       rebuildStatus: 'unavailable',
       failureReason: 'Orama index is not initialized',
     };
+}
 
+function readEmbeddingDerivedViewReceipt(): RetrievalDerivedViewReceipt {
   let embeddingHealth: EmbeddingRuntimeHealth | undefined;
   try {
     embeddingHealth = (embeddingRuntime as unknown as {
@@ -148,9 +164,7 @@ export function getSearchDerivedViews(): RetrievalDerivedViews {
   } catch {
     // Legacy provider mocks/adapters may not expose health metadata.
   }
-  views.embedding = embeddingHealthReceipt(embeddingHealth, embeddingEnabled);
-
-  return views;
+  return embeddingHealthReceipt(embeddingHealth, embeddingEnabled);
 }
 
 function rememberSearchDiagnostics(key: string, value: SearchDiagnostics): void {
@@ -334,6 +348,56 @@ async function searchPersistentLexically(
  * candidate list. The vector index is a derived accelerator; authoritative
  * observation rows still come from SQLite before visibility is applied.
  */
+async function searchLanceInVectorOrder(
+  options: SearchOptions,
+  projectIds: string[] | null,
+  limit: number,
+  queryVector: number[],
+  provider: EmbeddingProvider,
+): Promise<SearchResultLike | null> {
+  try {
+    const { getObservationDataDir } = await import('../memory/observations.js');
+    const dataDir = getObservationDataDir();
+    if (!dataDir) return null;
+    const vectorHits = await searchSemanticVectors({
+      dataDir,
+      profile: createSemanticIndexProfile(provider),
+      vector: queryVector,
+      projectId: projectIds ?? options.projectId,
+      status: 'all',
+      limit: Math.min(10_000, Math.max(limit, 1) * 4),
+    });
+    if (!vectorHits || vectorHits.length === 0) return null;
+
+    const store = getObservationStore();
+    const hits: SearchHitLike[] = [];
+    const seen = new Set<string>();
+    for (const hit of vectorHits) {
+      if (projectIds ? !projectIds.includes(hit.projectId) : options.projectId && hit.projectId !== options.projectId) continue;
+      const key = semanticVectorKey(hit.projectId, hit.observationId);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const observation = await store.getById(hit.observationId);
+      if (!observation || observation.projectId !== hit.projectId) continue;
+      if (projectIds && !projectIds.includes(observation.projectId)) continue;
+      if (options.status !== 'all' && (observation.status ?? 'active') !== (options.status ?? 'active')) continue;
+      if (options.type && observation.type !== options.type) continue;
+      if (options.source && observation.source !== options.source) continue;
+      const document = observationToSearchDocument(observation);
+      hits.push({
+        id: document.id,
+        score: 1 / (1 + hits.length),
+        document,
+      });
+      if (hits.length >= limit) break;
+    }
+    if (hits.length === 0) return null;
+    return { count: hits.length, hits };
+  } catch {
+    return null;
+  }
+}
+
 async function searchPersistentSemantically(
   options: SearchOptions,
   projectIds: string[] | null,
@@ -360,7 +424,7 @@ async function searchPersistentSemantically(
     const lexical = await searchPersistentLexically(options, projectIds, limit);
     const store = getObservationStore();
     const documents = new Map<string, MemorixDocument>();
-    const vectorDocumentKeys = new Map<number, string>();
+    const vectorDocumentKeys = new Map<string, string>();
     const addObservation = (observation: Observation): void => {
       const document = observationToSearchDocument(observation);
       documents.set(makeEntryKey(document.projectId, document.observationId), document);
@@ -371,14 +435,15 @@ async function searchPersistentSemantically(
     }
 
     const vectorObservations = await Promise.all(vectorHits.map(async (hit) => {
+      if (projectIds ? !projectIds.includes(hit.projectId) : options.projectId && hit.projectId !== options.projectId) return null;
       const observation = await store.getById(hit.observationId);
-      if (!observation) return null;
+      if (!observation || observation.projectId !== hit.projectId) return null;
       if (projectIds && !projectIds.includes(observation.projectId)) return null;
       if (options.status !== 'all' && (observation.status ?? 'active') !== (options.status ?? 'active')) return null;
       if (options.type && observation.type !== options.type) return null;
       if (options.source && observation.source !== options.source) return null;
       addObservation(observation);
-      vectorDocumentKeys.set(hit.observationId, makeEntryKey(observation.projectId, observation.id));
+      vectorDocumentKeys.set(semanticVectorKey(hit.projectId, hit.observationId), makeEntryKey(observation.projectId, observation.id));
       return observation;
     }));
 
@@ -391,7 +456,8 @@ async function searchPersistentSemantically(
       scores.set(key, (scores.get(key) ?? 0) + 0.6 / (RRF_K + index + 1));
     }
     for (const [index, hit] of vectorHits.entries()) {
-      const key = vectorDocumentKeys.get(hit.observationId) ?? makeEntryKey(hit.projectId, hit.observationId);
+      const key = vectorDocumentKeys.get(semanticVectorKey(hit.projectId, hit.observationId));
+      if (!key) continue;
       if (!documents.has(key)) continue;
       scores.set(key, (scores.get(key) ?? 0) + 0.4 / (RRF_K + index + 1));
     }
@@ -411,8 +477,8 @@ async function searchPersistentSemantically(
         count: vectorHits.length,
         hits: vectorHits
           .map((hit, index) => {
-            const key = vectorDocumentKeys.get(hit.observationId) ?? makeEntryKey(hit.projectId, hit.observationId);
-            const document = documents.get(key);
+            const key = vectorDocumentKeys.get(semanticVectorKey(hit.projectId, hit.observationId));
+            const document = key ? documents.get(key) : undefined;
             return document ? { id: document.id, score: 0.4 / (RRF_K + index + 1), document } : null;
           })
           .filter((hit): hit is SearchHitLike => hit !== null)
@@ -629,10 +695,10 @@ export function getActiveSemanticIndexProfile(): SemanticIndexProfile | null {
   return indexEmbeddingProvider ? createSemanticIndexProfile(indexEmbeddingProvider) : null;
 }
 
-/** Read the durable semantic shadow's IDs without loading vector payloads. */
-export async function getPersistentSemanticVectorIds(dataDir: string): Promise<Set<number> | null> {
+/** Read durable semantic-shadow keys (`projectId:observationId`) without vector payloads. */
+export async function getPersistentSemanticVectorIds(dataDir: string): Promise<Set<string> | null> {
   if (!indexEmbeddingProvider) return null;
-  return listSemanticVectorIds(dataDir, createSemanticIndexProfile(indexEmbeddingProvider));
+  return listSemanticVectorKeys(dataDir, createSemanticIndexProfile(indexEmbeddingProvider));
 }
 
 /** Queue one derived vector without delaying the durable observation write. */
@@ -755,7 +821,7 @@ async function attachCachedVectors(
   const semanticDataDir = (await import('../memory/observations.js')).getObservationDataDir();
   const semanticProfile = getActiveSemanticIndexProfile();
   const persistedSemanticIds = semanticDataDir && semanticProfile
-    ? await listSemanticVectorIds(semanticDataDir, semanticProfile).catch(() => null)
+    ? await listSemanticVectorKeys(semanticDataDir, semanticProfile).catch(() => null)
     : null;
   const batchSize = 200;
   for (let start = 0; start < observations.length; start += batchSize) {
@@ -772,7 +838,7 @@ async function attachCachedVectors(
       const vector = cachedVectors[index];
       if (!isCompatibleCachedVector(vector)) continue;
       const observation = batch[index];
-      if (semanticDataDir && semanticProfile && !persistedSemanticIds?.has(observation.id)) {
+      if (semanticDataDir && semanticProfile && !persistedSemanticIds?.has(semanticVectorKey(observation.projectId, observation.id))) {
         semanticRecords.push({
           observationId: observation.id,
           projectId: observation.projectId,
@@ -1150,6 +1216,18 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
 
   mark('preSearch');
   let results: SearchResultLike | Awaited<ReturnType<typeof search>>;
+  const retrieval = getResolvedConfig().retrieval;
+  const wantLanceOrder = (isCjkHeavyQuery(originalQuery ?? '') ? retrieval.cjk : retrieval.ascii) === 'vector';
+  let lanceOrderUsed = false;
+  let persistent: SearchResultLike | null = null;
+  if (wantLanceOrder && queryVector && embeddingProviderForSearch) {
+    persistent = await searchLanceInVectorOrder(options, projectIds, requestLimit, queryVector, embeddingProviderForSearch);
+    if (persistent) lanceOrderUsed = true;
+    else {
+      fallbackUsed = true;
+      fallbackReason = fallbackReason ?? 'lance vector index empty; hybrid search used';
+    }
+  }
   const persistentCorpusEligible = await shouldUsePersistentSearch(projectIds, options.projectId);
   // `embeddingEnabled` alone misses the common case: embedding is configured
   // (enabled) but the current provider is unavailable, has incompatible
@@ -1159,7 +1237,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   // deterministic empty result despite the FTS5 index having real matches.
   const canUsePersistentLexical = persistentCorpusEligible && Boolean(hasQuery) && !queryVector &&
     (quality === 'fast' || tier === 'fast' || !embeddingEnabled || embeddingUnavailable);
-  let persistent = persistentCorpusEligible && queryVector && embeddingProviderForSearch
+  if (!persistent) persistent = persistentCorpusEligible && queryVector && embeddingProviderForSearch
     ? await searchPersistentSemantically(options, projectIds, requestLimit, queryVector, embeddingProviderForSearch)
     : canUsePersistentLexical
       ? await searchPersistentLexically(options, projectIds, requestLimit)
@@ -1177,7 +1255,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
     results = persistent;
     // Keep the public mode label compatible with existing integrations while
     // exposing the concrete accelerator through performance marks/status.
-    setMode(queryVector ? 'hybrid' : quality === 'fast' ? 'fulltext (fast profile)' : 'fulltext');
+    setMode(lanceOrderUsed ? 'vector' : queryVector ? 'hybrid' : quality === 'fast' ? 'fulltext (fast profile)' : 'fulltext');
     mark(queryVector ? 'persistentHybridSearch' : 'sqliteFtsSearch');
   } else {
     try {

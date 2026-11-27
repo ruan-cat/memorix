@@ -132,6 +132,12 @@ alongside Lance.
 Their lifecycle reports missing, stale, unavailable, and ready states instead
 of making each host infer index health from an empty result.
 
+The retrieval health receipts now pass through one kernel-owned
+`DerivedViewRegistry`. It owns stable view names, replacement, snapshot
+creation, and reader failure isolation; concrete adapters still own their
+storage lifecycle. Adding a new derived view therefore cannot silently invent
+another receipt shape or leak a raw adapter exception into retrieval context.
+
 **P2 - 1.11 durable write pipeline:** add a small canonical write service and
 an idempotent derived-work outbox. Observation capture, Git ingest, and
 explicit MCP store calls use the same pipeline. Keep formation and provider
@@ -154,6 +160,12 @@ The worker either performs a follow-up pass after completion, or preserves the
 new work through retry exhaustion and lease recovery. Recurring jobs process a
 new event before returning to their long schedule; provider retry cooldowns
 remain in force. The new SQLite flag defaults to false for pre-1.11 rows.
+
+Observation lifecycle mutations use the same projection boundary: resolving an
+observation or changing its admission/visibility registers an
+`observation-project` job inside the canonical transaction. Evidence and
+CodeGraph projection success acknowledges that job; a failure leaves it
+recoverable for maintenance.
 
 Automatic cleanup jobs re-check the resolved behavior configuration when they
 execute. Disabling `memory.autoCleanup` therefore neutralizes already queued
@@ -387,6 +399,13 @@ agent or a deliberately isolated project store.
 
 ### Intelligence and Quality Layer
 
+Persistent semantic rows are keyed by `(project_id, observation_id)`.
+Cache restoration and backfill check the same scoped key; a numeric ID in
+another project cannot suppress missing-vector work. Retrieval verifies the
+vector's project against canonical SQLite before accepting the hit. A normal
+upsert does not delete other projects' rows; destructive stale-row cleanup
+requires canonical ownership evidence.
+
 This layer improves memory quality and retrieval quality.
 
 Main pieces:
@@ -405,6 +424,13 @@ Responsibilities:
 - compact formatting and token budgeting
 - optional embedding-backed semantic search
 - optional LLM-assisted quality improvements
+
+Remote embedding is treated as a retryable transport boundary. HTTP status
+retries and connection failures use the same bounded backoff, while caller
+deadlines and explicit retry opt-outs remain authoritative. The API embedding
+cache is restored in bounded timer-yielding batches after provider
+initialization; a cache restore cannot monopolize the control-plane event loop
+or make formation timeouts depend on cache size.
 
 ### Platform and Ecosystem Layer
 
