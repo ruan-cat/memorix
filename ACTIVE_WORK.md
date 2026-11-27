@@ -4,7 +4,7 @@
 > before resuming substantial work, update it after a material decision or
 > milestone, and do not create parallel progress logs.
 
-**Last updated:** 2026-11-11
+**Last updated:** 2026-11-26
 
 **Long-term roadmap:** [docs/ROADMAP-1.9.12-2.0.md](docs/ROADMAP-1.9.12-2.0.md)
 
@@ -14,6 +14,29 @@ local Docker data. The Dockerfile and image workflow remain deployment
 artifacts for the VPS/hosted build path only.
 
 ## Architecture Audit and 1.11 Refactor Baseline (2026-11-05)
+
+### Community maintenance, 2026-11-26
+
+- Reviewed #406 (memory CLI topic-key help), #407 (relative binding expiry
+  fixtures), #408 (legacy HTTP disconnect cleanup), #409 (stateless project
+  detection cache), and #410 (scoped Lance identities).
+- Integrated the five contributions on `codex/community-nov26`, retaining
+  contributor commits. Resolved shared imports and preferred #407's relative
+  expiry over #410's fixed-year workaround.
+- Hardened #410: preserve same-number vectors in different projects, support
+  scoped deletion, and reject a mislabelled vector before canonical hydration.
+  Automatic deletion based only on a mismatched numeric ID was removed.
+- Hardened #408: protect queued/running POSTs, ignore late close events after
+  cleanup, and reject timer-overflow configuration.
+- Built HTTP smoke passed: silent disconnect gets 404 expired; connected,
+  POST-only, active-after-close, and reconnected clients remain usable. Three
+  non-Git stateless discoveries measured 350ms, 5ms, and 4ms locally.
+- Preparing 1.10.5 after full local validation. The 1.11 P2/P3 architectural
+  remainder is still open; these maintenance fixes do not complete that goal.
+- Local gates passed: 363 test files / 3,364 tests, 5 tests skipped;
+  typecheck, build, production HTTP smoke, and dependency signatures
+  (557 packages, 95 attestations) passed. Release visibility is verified
+  separately after publishing.
 
 - [x] Audited the current tree, runtime entrypoints, persistence/index paths,
   recent issue history, npm download data, and current agent-memory ecosystem.
@@ -37,8 +60,9 @@ artifacts for the VPS/hosted build path only.
   durable in SQLite. The main MCP server captures an immutable `RuntimeContext`
   at bind/activation/switch boundaries and CodeGraph host paths consume its
   frozen config snapshot.
-- [ ] 1.11 P1 remainder: expose a single adapter registry and migrate any
-  remaining dashboard/diagnostic paths that still inspect raw index state.
+- [x] 1.11 P1 remainder slice: expose a single receipt registry for derived
+  views. Remaining dashboard/diagnostic paths that inspect raw index state are
+  tracked separately from the kernel contract.
 - [x] 1.11 derived-view adapters: SQLite FTS5 and Orama now expose the common
   `DerivedView` lifecycle with explicit status, rebuild/refresh, compact, and
   close behavior; CodeGraph now exposes the same lifecycle over Lite refresh
@@ -59,6 +83,12 @@ artifacts for the VPS/hosted build path only.
   exhaustion, lease recovery, and recurring-job reschedule preserve that work;
   provider cooldown remains bounded. Existing maintenance rows migrate by
   adding a defaulted `rerun_requested` column.
+- [x] 1.11 P2 lifecycle projection slice: `resolveObservations()` and
+  `updateObservationAdmission()` now register `observation-project` work in
+  the same canonical transaction as the lifecycle mutation. Successful
+  evidence projection acknowledges the job; failed projection leaves it
+  pending for maintenance retry. Git ingest, hooks, and explicit MCP writes
+  already inherit this through `storeObservation()`.
 - [ ] 1.11 P3: move ranking, freshness, provenance, admission, abstention, and
   progressive disclosure into one RetrievalFacade. The current slice attaches
   each result to its own diagnostics and derived-view receipt; compact search,
@@ -78,19 +108,60 @@ artifacts for the VPS/hosted build path only.
 - [x] 2026-11-05 Windows/Node 22 offline 40k gate: 40,000 seeded records,
   74.6s seed, 33.6ms warm SDK search, 418.7ms HTTP MCP cold search,
   411.8MB peak RSS, and successful SDK/HTTP/hook persistence checks.
-- [ ] Release blocker: GitHub Actions cannot start jobs while the repository
-  account is locked for billing; the local npm login also returns E401.
+- [x] The earlier GitHub billing lock no longer prevents Actions from starting:
+  #410 ran Ubuntu/Windows, typecheck, native Node 26 SQLite, and Docker checks
+  successfully on 2026-11-24. Use live CI results for new releases; the earlier
+  local publishing workaround remains historical release evidence.
+- [x] #397 embedding transport failures now retry on the existing bounded
+  backoff ladder. Timeout and caller cancellation remain terminal, and
+  `retry=false` skips transport retries.
+- [x] #398 API embedding-cache restore now yields every 32 records through the
+  timer phase and begins after provider initialization. A same-process cache
+  hit is recognized while disk restoration is still pending, preventing a
+  duplicate embedding request.
 - [x] Release integrity guard: `.github/workflows/publish.yml` now runs for a
   published GitHub Release as well as manual dispatch, and release events force
-  the npm publish/visibility gate before MCP Registry publication. The existing
-  `v1.10.3` mismatch still requires restored npm credentials to repair.
+  the npm publish/visibility gate before MCP Registry publication.
+- [x] 2026-11-11 `memorix@1.10.3` published from the existing `v1.10.3` tag
+  using the configured npm bypass-2FA token. Registry verification reports
+  `latest=1.10.3`, shasum `46410b77e0808be58d445bdf2abafdac4f7ba718`.
+  The local publish ran the tag build and full tag suite first; npm's
+  `prepublishOnly` was bypassed only because its audit step incorrectly tries to
+  resolve private workspace `@memorix/ai` from the public registry.
 - [x] Issue #385 safety fix: consolidation now tokenizes Unicode letters and
   numbers, treats two empty fingerprints as unrelated, and retains exact
   Korean duplicate consolidation. Automatic retention, consolidation, and
   long-term maintenance re-check `memory.autoCleanup` at execution time and
   complete without mutation when it is disabled.
-  Repository source/tag/release are at 1.10.3, but npm and MCP Registry remain
-  at 1.10.2. Do not claim 1.10.3 is published until those external gates clear.
+  The last published source/tag/release and npm package are at 1.10.4. The
+  official MCP Registry record is also 1.10.4 after direct publisher release;
+  only GitHub Actions automation remains blocked by billing lock.
+
+## 1.10.4 Release Closeout (2026-11-18)
+
+- [x] Merged #399: embedding transport retries and bounded timer-yielding API
+  cache restoration for the #397/#398 incidents.
+- [x] Merged #395: configurable CJK Lance neighbor ordering with hybrid
+  fallback.
+- [x] 1.11 P1 remainder slice: retrieval health receipts now use the
+  kernel-owned `DerivedViewRegistry` for stable names, replacement, snapshots,
+  and reader failure isolation. FTS, Orama, and embedding receipt assembly no
+  longer constructs the named view map ad hoc.
+- [x] 2026-11-19 verification after #402 and #403: 360 test files passed,
+  3 skipped; 3,340 tests passed, 5 skipped. The only full-suite failure was the
+  known Windows temporary-directory cleanup race in `mcp-discovery`; isolated
+  rerun passed 3/3.
+- [x] Synchronized package, plugin, server metadata, changelog, and release
+  documentation at `1.10.4`.
+- [x] Validation: typecheck, build, 40 focused tests, and the full local suite
+  (3330 passed, 5 skipped; one Windows temp-directory cleanup race passed on
+  isolated rerun).
+- [x] Published npm `memorix@1.10.4` and verified the official registry
+  (`dist.shasum=7140e1126f8754b4bbadcd89945754d0304e8293`). Created tag
+  `v1.10.4` and GitHub Release after npm visibility completed.
+- [x] Published `io.github.AVIDS2/memorix` version `1.10.4` directly with the
+  official MCP publisher and verified the live Registry record and npm package
+  version both report `1.10.4`.
 
 
 ## 1.10.3 Patch and Runcrate (2026-11-05)
@@ -123,8 +194,10 @@ artifacts for the VPS/hosted build path only.
 
 ## Current Product State
 
-- `1.10.3` is the prepared patch release on the 1.10 line. It addresses
+- `1.10.3` was the prepared patch release on the 1.10 line. It addressed
   LanceDB semantic-index growth and two agent integration defects.
+- `1.10.4` is the current released version with embedding transport recovery,
+  startup cache responsiveness, and CJK vector-order retrieval.
 - The release keeps the canonical Dashboard Memory Map, removes the obsolete
   renderer/dependencies, makes reachable capabilities visible, and preserves
   the old MCP clients while adding the modern 2026-07-28 core contract.

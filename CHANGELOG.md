@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Fixed
+- Lifecycle changes that resolve or qualify an observation now enqueue their
+  evidence/CodeGraph projection in the same canonical transaction. Successful
+  projection acknowledges the durable job, while failures remain pending for
+  maintenance retry.
+- Derived-view retrieval receipts now use a kernel-owned registry with stable
+  names, replacement, snapshot creation, and isolated reader failures. New
+  FTS, Orama, Lance, or CodeGraph adapters can share the same health boundary.
+- Embedding API requests now retry transport-level failures such as stale
+  keep-alive sockets, while preserving timeout, cancellation, and `retry = false`
+  behavior (#397).
+- Large API embedding-cache restores yield through the timer phase in small
+  batches and start after provider initialization, keeping formation deadlines
+  and HTTP control-plane work responsive (#398).
 - Fixed consolidation false positives for Korean and punctuation-only records;
   queued automatic cleanup jobs now honor `auto_cleanup = false` at execution
   time (#385).
@@ -17,6 +30,8 @@ All notable changes to this project will be documented in this file.
   compaction, and lifecycle shutdown.
 - Release workflow now runs automatically for published GitHub Releases and
   requires npm visibility before MCP Registry publication.
+- `memorix@1.10.3` is now publicly available on npm from the existing release
+  tag; its registry shasum is `46410b77e0808be58d445bdf2abafdac4f7ba718`.
 - Workset assembly now accepts only request-scoped derived-view receipts,
   preventing a concurrent search from leaking FTS/Orama state into context.
 
@@ -40,6 +55,43 @@ All notable changes to this project will be documented in this file.
 - The 20-case context task matrix and the 40,000-record local store gate pass
   on Windows/Node 22 with embeddings disabled. This is offline fixture evidence,
   not a claim about remote embedding quality.
+
+## [1.10.5] - 2026-11-26
+
+### Fixed
+
+- Preserve project scope in Lance merge keys and cache/backfill checks, and
+  validate semantic hits against canonical SQLite. Upserts preserve other
+  projects' vectors; scoped deletion only removes the requested project (#410).
+- Release silently disconnected legacy HTTP sessions after a configurable
+  two-minute grace, while preserving reconnections, POST-only clients, and
+  queued/running requests (#408).
+- Cache positive and negative stateless HTTP project detection results for
+  five minutes with a 256-path limit (#409).
+- Show topic-key and structured memory store flags in CLI help, including
+  the limitations of the `remember` shortcut (#406).
+- Make binding lease fixtures relative to the current clock (#407).
+- Include the Ollama native embedding adapter (#396/#402), derived-view
+  receipt registry (#403), and lifecycle projection outbox (#405) merged
+  after 1.10.4. These are incremental reliability changes toward 1.11.
+
+## [1.10.4] - 2026-11-18
+
+### Fixed
+
+- Embedding API requests retry transport-level failures such as stale
+  keep-alive sockets while preserving request deadlines, cancellation, and the
+  explicit retry opt-out (#397).
+- Large API embedding-cache restores yield through the timer phase in bounded
+  batches and start after provider initialization, preventing cache recovery
+  from delaying formation deadlines (#398).
+
+### Changed
+
+- CJK-heavy queries can use Lance neighbor order by default, with configuration
+  overrides and a hybrid fallback when the vector index is unavailable (#395).
+- npm 1.10.4 release metadata is synchronized across agent plugins and MCP
+  Registry metadata.
 
 ## [1.10.3] - 2026-11-05
 
