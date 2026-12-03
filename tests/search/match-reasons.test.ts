@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { labelMatchReasons, promoteOverlappingNeighbors, queryOverlapTokens } from '../../src/search/match-reasons.js';
+import { fuseReciprocalRanks, labelMatchReasons, promoteOverlappingNeighbors, queryOverlapTokens } from '../../src/search/match-reasons.js';
 
 describe('labelMatchReasons', () => {
   it('marks a vector hit that shares no field tokens as vector, not fuzzy', () => {
@@ -41,12 +41,34 @@ describe('promoteOverlappingNeighbors', () => {
     expect(promoted[1].title).toBe('clash yaml dialer proxy CMFA 导入');
   });
 
+  it('replaces the first hit when replaceFirst is set and a later neighbor overlaps more', () => {
+    const entries = [
+      { title: '语义第一名没有这些词' },
+      { title: '窗口内重叠较少' },
+      { title: 'clash yaml dialer proxy' },
+    ];
+    const promoted = promoteOverlappingNeighbors(entries, 2, ['clash', 'yaml', 'dialer', 'proxy'], { replaceFirst: true });
+    expect(promoted[0].title).toBe('clash yaml dialer proxy');
+  });
+
   it('keeps a zero-overlap first hit when nothing outside the window shares a query token', () => {
     const entries = [
       { title: '语义改写没有共同词' },
       { title: '另一个零重叠' },
     ];
     expect(promoteOverlappingNeighbors(entries, 1, ['完全不同的词'])).toEqual(entries);
+  });
+});
+
+describe('fuseReciprocalRanks', () => {
+  it('lets a lexical-only top outrank a vector-only top', () => {
+    const scores = fuseReciprocalRanks(['vector-only'], ['lexical-only']);
+    expect(scores.get('lexical-only') ?? 0).toBeGreaterThan(scores.get('vector-only') ?? 0);
+  });
+
+  it('uses the same 0.6 lexical and 0.4 vector weights as persistent semantic fusion', () => {
+    const scores = fuseReciprocalRanks(['both'], ['both'], { k: 60, lexicalWeight: 0.6, vectorWeight: 0.4 });
+    expect(scores.get('both')).toBeCloseTo(0.6 / 61 + 0.4 / 61);
   });
 });
 

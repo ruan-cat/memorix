@@ -30,7 +30,7 @@ import { withTimeout, withTimeoutSignal } from '../timeout.js';
 import { getObservationStore } from './obs-store.js';
 import { getResolvedConfig } from '../config/resolved-config.js';
 import { isCjkHeavyQuery } from '../config/retrieval-strategy.js';
-import { labelMatchReasons, promoteOverlappingNeighbors, queryOverlapTokens } from '../search/match-reasons.js';
+import { fuseReciprocalRanks, labelMatchReasons, promoteOverlappingNeighbors, queryOverlapTokens } from '../search/match-reasons.js';
 import { createSemanticDerivedView } from '../search/semantic-view.js';
 import { createRetrievalPlan, type RetrievalReceipt } from '../core/retrieval-contracts.js';
 import {
@@ -1514,11 +1514,34 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
     intermediate = intermediate.filter(e => new Date(e.rawTime).getTime() <= untilDate);
   }
 
-  // 近邻只补向量序。词法和 hybrid 自己的候选已经在窗口里，再搜一次会把
-  // probe、个人可见性和会话去重的基线改掉。补进来的词法行仍走同一套可见性过滤。
+  // CJK vector 档：词法名单用 Orama 全文，和 --quality fast 同一套中文分词。
+  // FTS5 unicode61 整句中文对不上标题。hybrid 档不进这里。补进行仍走同一套可见性过滤。
   if (hasQuery && originalQuery && projectIds && lanceOrderUsed) {
     const overlapTokens = queryOverlapTokens(originalQuery);
-    const lexical = await searchPersistentLexically(options, projectIds, (options.limit ?? 20) * 3);
+    let oramaHits: Array<{ document: MemorixDocument }> = [];
+    try {
+      const fulltext = await search(database, {
+        term: originalQuery,
+        limit: (options.limit ?? 20) * 3,
+        includeVectors: false,
+        properties: ['title', 'entityName', 'narrative', 'facts', 'concepts', 'filesModified', 'attachments'],
+        boost: { title: 3, entityName: 2, concepts: 1.5, narrative: 1, facts: 1, filesModified: 0.5 },
+        ...(projectIds.length === 1 ? { where: { projectId: projectIds[0] } } : {}),
+      });
+      oramaHits = fulltext.hits.map((hit) => ({ document: hit.document as unknown as MemorixDocument }));
+    } catch {
+      oramaHits = [];
+    }
+    const lexical = { hits: oramaHits };
+    const byKey = new Map<string, (typeof intermediate)[number]>();
+    const vectorKeys: string[] = [];
+    for (const entry of intermediate) {
+      const key = makeEntryKey(entry.projectId, entry.id);
+      if (byKey.has(key)) continue;
+      byKey.set(key, entry);
+      vectorKeys.push(key);
+    }
+    const lexicalKeys: string[] = [];
     for (const hit of lexical?.hits ?? []) {
       const doc = hit.document as unknown as MemorixDocument;
       if (!projectIds.includes(doc.projectId)) continue;
@@ -1527,9 +1550,10 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
       if (options.type === 'probe' ? doc.type !== 'probe' : doc.type === 'probe') continue;
       if (options.type && options.type !== 'probe' && doc.type !== options.type) continue;
       if (options.source && doc.source !== options.source) continue;
-      const candidateKey = makeEntryKey(doc.projectId, doc.observationId);
-      if (intermediate.some((entry) => makeEntryKey(entry.projectId, entry.id) === candidateKey)) continue;
-      intermediate.push({
+      const key = makeEntryKey(doc.projectId, doc.observationId);
+      if (!lexicalKeys.includes(key)) lexicalKeys.push(key);
+      if (byKey.has(key)) continue;
+      byKey.set(key, {
         id: doc.observationId,
         time: formatTime(doc.createdAt),
         rawTime: doc.createdAt,
@@ -1537,7 +1561,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
         icon: OBSERVATION_ICONS[doc.type as ObservationType] ?? '[UNKNOWN]',
         title: doc.title,
         tokens: doc.tokens,
-        score: hit.score ?? 0,
+        score: 0,
         projectId: doc.projectId,
         source: (doc.source || 'agent') as 'agent' | 'git' | 'manual',
         sourceDetail: (doc.sourceDetail || undefined) as 'explicit' | 'hook' | 'git-ingest' | undefined,
@@ -1550,7 +1574,13 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
         _isCommandLog: isCommandLogEntry(doc.title),
       });
     }
-    intermediate = promoteOverlappingNeighbors(intermediate, options.limit ?? 20, overlapTokens);
+    const fused = fuseReciprocalRanks(vectorKeys, lexicalKeys);
+    intermediate = [...byKey.values()].map((entry) => ({
+      ...entry,
+      score: fused.get(makeEntryKey(entry.projectId, entry.id)) ?? 0,
+    }));
+    intermediate.sort((left, right) => (right.score ?? 0) - (left.score ?? 0));
+    intermediate = promoteOverlappingNeighbors(intermediate, options.limit ?? 20, overlapTokens, { replaceFirst: true });
   }
 
   // Apply original limit after post-filtering (we intentionally over-requested when project filtering is active)

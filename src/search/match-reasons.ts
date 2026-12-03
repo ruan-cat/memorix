@@ -38,22 +38,51 @@ export function textOverlap(text: string, tokens: readonly string[]): number {
 }
 
 /**
+ * 词法名单和近邻名单按名次融合。权重与 searchPersistentSemantically 相同：
+ * 词法 0.6，近邻 0.4，k 默认 60。同一名单里重复的 key 只计第一次。
+ */
+export function fuseReciprocalRanks(
+  vectorKeys: readonly string[],
+  lexicalKeys: readonly string[],
+  options?: { k?: number; lexicalWeight?: number; vectorWeight?: number },
+): Map<string, number> {
+  const k = options?.k ?? 60;
+  const lexicalWeight = options?.lexicalWeight ?? 0.6;
+  const vectorWeight = options?.vectorWeight ?? 0.4;
+  const scores = new Map<string, number>();
+  const add = (keys: readonly string[], weight: number) => {
+    const seen = new Set<string>();
+    keys.forEach((key, index) => {
+      if (seen.has(key)) return;
+      seen.add(key);
+      scores.set(key, (scores.get(key) ?? 0) + weight / (k + index + 1));
+    });
+  };
+  add(lexicalKeys, lexicalWeight);
+  add(vectorKeys, vectorWeight);
+  return scores;
+}
+
+/**
  * 窗口里词重叠更少的位置，换成窗口外重叠严格更多的近邻。
- * 第 1 名保持不动。重叠数相同则保持原来的顺序。
+ * 默认第 1 名保持不动。replaceFirst 为真时，第 1 名也可以被重叠严格更高的候选换走。
+ * 重叠数相同则保持原来的顺序。
  */
 export function promoteOverlappingNeighbors<T extends { title?: string; entityName?: string }>(
   entries: readonly T[],
   limit: number,
   tokens: readonly string[],
+  options?: { replaceFirst?: boolean },
 ): T[] {
   const next = [...entries];
-  if (tokens.length === 0 || limit <= 1) return next;
+  const replaceFirst = options?.replaceFirst === true;
+  if (tokens.length === 0 || (!replaceFirst && limit <= 1)) return next;
   const overlapOf = (entry: T) => textOverlap(`${entry.title ?? ''} ${entry.entityName ?? ''}`, tokens);
   for (;;) {
     let weakestIndex = -1;
     let weakestOverlap = Number.POSITIVE_INFINITY;
     const window = Math.min(limit, next.length);
-    for (let index = 1; index < window; index += 1) {
+    for (let index = replaceFirst ? 0 : 1; index < window; index += 1) {
       const overlap = overlapOf(next[index]);
       if (overlap < weakestOverlap) {
         weakestOverlap = overlap;
