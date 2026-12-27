@@ -10,9 +10,10 @@ interface RemoteListenerOptions {
   port?: string;
   timeoutMs: number;
   maxSessions: number;
+  allowWrites?: boolean;
 }
 
-export async function startRemoteMcp({ host, port: rawPort, timeoutMs, maxSessions }: RemoteListenerOptions) {
+export async function startRemoteMcp({ host, port: rawPort, timeoutMs, maxSessions, allowWrites }: RemoteListenerOptions) {
   if (!isLoopbackHost(host)) throw new Error('Remote reads require a loopback listener and protected forwarding.');
   if (process.env.MEMORIX_HTTP_AUTH_TOKEN?.trim()) {
     throw new Error('Remote reads require per-device credentials. Use a separate process without MEMORIX_HTTP_AUTH_TOKEN.');
@@ -25,7 +26,7 @@ export async function startRemoteMcp({ host, port: rawPort, timeoutMs, maxSessio
     throw new Error('Set MEMORIX_REMOTE_DATA_DIR and MEMORIX_REMOTE_ACCESS_DIR to separate, prepared absolute directories.');
   }
   const port = parseTcpPort(rawPort, 3211);
-  const remote = createRemoteMcpHandler({ dataDir, accessDir, timeoutMs, maxSessions });
+  const remote = createRemoteMcpHandler({ dataDir, accessDir, timeoutMs, maxSessions, ...(allowWrites ? { allowWrites: true } : {}) });
   const http = createServer(remote.handle);
   try {
     await new Promise<void>((resolve, reject) => {
@@ -39,7 +40,7 @@ export async function startRemoteMcp({ host, port: rawPort, timeoutMs, maxSessio
     await remote.close();
     throw error;
   }
-  console.error(`[memorix] Remote read-only MCP listening on port ${port}`);
+  console.error(`[memorix] Remote ${allowWrites ? 'read-write' : 'read-only'} MCP listening on port ${port}`);
   const stop = () => {
     process.off('SIGTERM', stop);
     process.off('SIGINT', stop);

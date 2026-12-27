@@ -1,15 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import serveHttp from '../../src/cli/commands/serve-http.js';
 import { startRemoteMcp } from '../../src/remote/mcp-listener.js';
+import { createRemoteMcpHandler } from '../../src/remote/mcp-http.js';
 
 vi.mock('node:http', async importOriginal => ({
   ...await importOriginal<typeof import('node:http')>(),
   createServer: vi.fn(() => { throw new Error('unexpected listener'); }),
+}));
+vi.mock('../../src/remote/mcp-http.js', () => ({
+  createRemoteMcpHandler: vi.fn(() => ({ handle: vi.fn(), close: vi.fn() })),
 }));
 
 const options = { host: '127.0.0.1', timeoutMs: 500, maxSessions: 2 };
@@ -44,20 +48,52 @@ it('rejects the same directory even when both database files exist', async () =>
   }
 });
 
-it('rejects a non-loopback host even when unauthenticated binding is allowed', async () => {
+it.each([false, true])('rejects a non-loopback host with writes=%s', async allowWrites => {
   vi.stubEnv('MEMORIX_HTTP_ALLOW_UNAUTHENTICATED_BIND', '1');
-  await expect(startRemoteMcp({ ...options, host: '0.0.0.0' })).rejects.toThrow(/loopback/);
+  await expect(startRemoteMcp({ ...options, host: '0.0.0.0', allowWrites })).rejects.toThrow(/loopback/);
 });
 
-it('rejects a shared HTTP token', async () => {
+it.each([false, true])('rejects a shared HTTP token with writes=%s', async allowWrites => {
   vi.stubEnv('MEMORIX_HTTP_AUTH_TOKEN', randomUUID());
-  await expect(startRemoteMcp(options)).rejects.toThrow(/per-device/);
+  await expect(startRemoteMcp({ ...options, allowWrites })).rejects.toThrow(/per-device/);
 });
 
-it.each([{ cwd: 'other' }, { mode: 'full' }, { 'vector-backfill-limit': '1' }])(
-  'rejects conflicting CLI flags: %o', async conflict => {
+it.each(['remote-read-only', 'remote-read-write'] as const)('rejects conflicting CLI flags in %s mode', async mode => {
+  for (const conflict of [{ cwd: 'other' }, { mode: 'full' }, { 'vector-backfill-limit': '1' }]) {
     await expect(serveHttp.run!({
-      args: { _: [], 'remote-read-only': true, ...conflict }, rawArgs: [], cmd: serveHttp,
+      args: { _: [], [mode]: true, ...conflict }, rawArgs: [], cmd: serveHttp,
     } as any)).rejects.toThrow(/cannot be used/);
-  },
-);
+  }
+});
+
+it('rejects both remote modes before starting a listener', async () => {
+  await expect(serveHttp.run!({
+    args: { _: [], 'remote-read-only': true, 'remote-read-write': true }, rawArgs: [], cmd: serveHttp,
+  } as any)).rejects.toThrow(/cannot be used together/);
+});
+
+it.each([
+  ['remote-read-only', false],
+  ['remote-read-write', true],
+] as const)('selects %s before starting the local control plane', async (mode, allowWrites) => {
+  const root = mkdtempSync(join(tmpdir(), 'mx-startup-mode-'));
+  try {
+    const data = join(root, 'data');
+    const access = join(root, 'access');
+    mkdirSync(data);
+    mkdirSync(access);
+    writeFileSync(join(data, 'memorix.db'), '');
+    writeFileSync(join(access, 'remote-access.sqlite'), '');
+    vi.stubEnv('MEMORIX_REMOTE_DATA_DIR', data);
+    vi.stubEnv('MEMORIX_REMOTE_ACCESS_DIR', access);
+    await expect(serveHttp.run!({ args: { _: [], [mode]: true }, rawArgs: [], cmd: serveHttp } as any))
+      .rejects.toThrow('unexpected listener');
+    const handlerOptions = vi.mocked(createRemoteMcpHandler).mock.calls[0][0];
+    expect(handlerOptions).toMatchObject({ dataDir: data, accessDir: access });
+    if (allowWrites) expect(handlerOptions).toMatchObject({ allowWrites: true });
+    else expect(handlerOptions).not.toHaveProperty('allowWrites');
+  } finally {
+    vi.mocked(createServer).mockClear();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});

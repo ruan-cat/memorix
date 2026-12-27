@@ -180,6 +180,11 @@ export default defineCommand({
       description: 'Serve only device-authorized project reads on /mcp (loopback only)',
       default: false,
     },
+    'remote-read-write': {
+      type: 'boolean',
+      description: 'Serve device-authorized project reads and writes on /mcp (loopback only)',
+      default: false,
+    },
     cwd: {
       type: 'string',
       description: 'Project working directory (defaults to process.cwd())',
@@ -199,9 +204,12 @@ export default defineCommand({
   run: async ({ args }) => {
     // Select the remote listener before resolving a Git root, opening a
     // control-plane lease or starting any dashboard, hook and maintenance jobs.
-    if (args['remote-read-only']) {
+    if (args['remote-read-only'] && args['remote-read-write']) {
+      throw new Error('--remote-read-only and --remote-read-write cannot be used together.');
+    }
+    if (args['remote-read-only'] || args['remote-read-write']) {
       if (args.cwd || args.mode || args['vector-backfill-limit'] !== undefined) {
-        throw new Error('Local project, profile and backfill flags cannot be used with --remote-read-only.');
+        throw new Error(`Local project, profile and backfill flags cannot be used with ${args['remote-read-write'] ? '--remote-read-write' : '--remote-read-only'}.`);
       }
       const { startRemoteMcp } = await import('../../remote/mcp-listener.js');
       return startRemoteMcp({
@@ -209,6 +217,7 @@ export default defineCommand({
         port: args.port,
         timeoutMs: parseSessionTimeoutMs(process.env.MEMORIX_SESSION_TIMEOUT_MS),
         maxSessions: parseMaxHttpSessions(process.env.MEMORIX_MAX_HTTP_SESSIONS),
+        ...(args['remote-read-write'] ? { allowWrites: true } : {}),
       });
     }
 

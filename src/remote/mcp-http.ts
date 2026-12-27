@@ -10,10 +10,12 @@ import {
   ensureMcpAccept, HttpPayloadTooLargeError, isLocalHttpRequest, parseJsonBody, patchMcpResponse,
 } from '../cli/commands/http-mcp-transport.js';
 import { createMcpStartupDiscoverResult, getMcpServerInfo, MCP_MODERN_PROTOCOL_VERSION } from '../server/mcp-discovery.js';
-import { activeDeviceDigests, deviceDigest } from './access.js';
+import { activeDeviceDigests, deviceDigest, withRemoteWriteGrant } from './access.js';
 import { callRemoteTool, remoteTools } from './mcp-tools.js';
+import { operationInput } from './operation.js';
 import { normalizeRemoteOrigin } from './origin.js';
 import { readRemoteProject, type RemoteReadConfig } from './reader.js';
+import { runRemoteOperation } from './write.js';
 
 const tools: Tool[] = Object.entries(remoteTools).map(([name, { description, schema }]) => ({
   name, description, annotations: { readOnlyHint: true, openWorldHint: false },
@@ -24,6 +26,7 @@ interface Options extends RemoteReadConfig {
   timeoutMs: number;
   maxSessions: number;
   now?: () => number;
+  allowWrites?: boolean;
 }
 
 interface Session {
@@ -82,6 +85,19 @@ export function createRemoteMcpHandler(options: Options) {
         annotations: tool.annotations,
       }, async (args) => callRemoteTool(options, token, origin, tool.name, args));
     }
+    if (options.allowWrites && withRemoteWriteGrant(options.accessDir, token, origin, () => true)) {
+      server.registerTool('memorix_operation', {
+        description: 'Store, resolve or archive project observations, or look up a committed operation by ID.',
+        inputSchema: fromJsonSchema(z.toJSONSchema(operationInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema']),
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      }, async args => {
+        const result = runRemoteOperation(options, token, origin, args);
+        return {
+          content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+          structuredContent: { ...result }, isError: !result.ok,
+        };
+      });
+    }
     return server;
   }, { legacy: 'reject', responseMode: 'auto' }));
 
@@ -90,7 +106,7 @@ export function createRemoteMcpHandler(options: Options) {
     if (!isLocalHttpRequest(req.headers.host, req.headers.origin)) return fail(res, 403, 'Local transport required');
     if (req.method === 'GET' && req.url === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: 'ok', mode: 'remote-read-only' }));
+      res.end(JSON.stringify({ status: 'ok', mode: options.allowWrites ? 'remote-read-write' : 'remote-read-only' }));
       return;
     }
     if (req.url !== '/mcp') return fail(res, 404, 'Not found');
