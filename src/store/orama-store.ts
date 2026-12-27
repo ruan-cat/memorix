@@ -1541,11 +1541,17 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   // failures leave queryVector null AND canUsePersistentLexical false, so
   // neither the semantic nor lexical persistent path runs — a silent,
   // deterministic empty result despite the FTS5 index having real matches.
-  const canUsePersistentLexical = persistentCorpusEligible && Boolean(hasQuery) && !queryVector &&
+  const lexicalQuery = Boolean(hasQuery) && !queryVector &&
     (quality === 'fast' || tier === 'fast' || !embeddingEnabled || embeddingUnavailable);
   // 10000 only decides whether the whole corpus is hydrated into Orama.
   // A small project still fuses Lance with FTS once a query vector exists.
   const lexicalReady = Boolean(getOptionalObservationStore()?.hasLexicalIndex?.());
+  // A bootstrap-only HTTP session can set the data directory before indexing
+  // any observations. Orama may already contain unrelated mini-skills.
+  const coldGlobal = lexicalQuery && !persistentCorpusEligible && lexicalReady &&
+    !options.projectId && options.reader && !options.reader.projectId &&
+    !(await import('../memory/observations.js')).getSearchIndexStatus().prepared;
+  const canUsePersistentLexical = lexicalQuery && (persistentCorpusEligible || coldGlobal);
   if (!persistent && queryVector && embeddingProviderForSearch && (persistentCorpusEligible || lexicalReady)) {
     persistent = await searchPersistentSemantically(options, projectIds, requestLimit, queryVector, embeddingProviderForSearch);
   } else if (!persistent && canUsePersistentLexical) {
