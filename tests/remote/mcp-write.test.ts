@@ -61,7 +61,12 @@ it('offers writes only to authorized modern stateless clients and rechecks grant
       narrative: 'Recorded through MCP', entityName: 'catalog', type: 'decision', topicKey: 'mcp-write', facts: [], concepts: [] };
     const invoke = (index: number, credential: string, request: unknown, sid?: string, legacy = false) =>
       send(index, credential, 'tools/call', { name: 'memorix_operation', arguments: request }, sid, legacy);
-    for (const response of [await invoke(0, f.otherCredential, input), await invoke(1, writer, input), await invoke(0, writer, input, session, true)]) {
+    for (const response of [await invoke(0, f.otherCredential, input), await invoke(1, writer, input)]) {
+      expect(response.status).toBe(403);
+      await response.arrayBuffer();
+    }
+    {
+      const response = await invoke(0, writer, input, session, true);
       if (response.status === 200) {
         const body = await response.json() as any;
         expect(Boolean(body.result?.isError || body.error || body.result?.structuredContent?.ok === false)).toBe(true);

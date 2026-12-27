@@ -158,7 +158,7 @@ export function createRemoteMcpHandler(options: Options) {
       return;
     }
     if (req.method !== 'POST') return fail(res, 400, 'Session ID required');
-    const message = body as { method?: string; params?: { _meta?: unknown }; id?: unknown } | undefined;
+    const message = body as { method?: string; params?: { name?: string; _meta?: unknown }; id?: unknown } | undefined;
     const discover = message?.method === 'server/discover';
     if (discover && !req.headers['mcp-protocol-version'] && !req.headers['mcp-method'] &&
         req.headers['mcp-stateless'] !== 'true' && !message?.params?._meta) {
@@ -168,6 +168,11 @@ export function createRemoteMcpHandler(options: Options) {
     }
     if (discover || req.headers['mcp-protocol-version'] === MCP_MODERN_PROTOCOL_VERSION ||
         req.headers['mcp-stateless'] === 'true') {
+      // An explicit denial is distinguishable from a lost commit acknowledgement.
+      if (message?.method === 'tools/call' && message.params?.name === 'memorix_operation' &&
+          (!options.allowWrites || !withRemoteWriteGrant(options.accessDir, credential, origin, () => true))) {
+        return fail(res, 403, 'Write access denied');
+      }
       await modern(req, res, body);
       return;
     }
