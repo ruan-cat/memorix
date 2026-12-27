@@ -14,6 +14,7 @@
  *   memorix serve-http                    # default port 3211
  *   memorix serve-http --port 3211        # custom port
  *   memorix serve-http --cwd /path/to/project
+ *   memorix serve-http --remote-read-only  # isolated MCP reader, no dashboard
  *
  * IDE config example (Claude Code):
  *   { "transport": "http", "url": "http://localhost:3211/mcp" }
@@ -174,6 +175,11 @@ export default defineCommand({
       description: 'Host interface to bind (default: 127.0.0.1)',
       required: false,
     },
+    'remote-read-only': {
+      type: 'boolean',
+      description: 'Serve only device-authorized project reads on /mcp (loopback only)',
+      default: false,
+    },
     cwd: {
       type: 'string',
       description: 'Project working directory (defaults to process.cwd())',
@@ -191,6 +197,21 @@ export default defineCommand({
     },
   },
   run: async ({ args }) => {
+    // Select the remote listener before resolving a Git root, opening a
+    // control-plane lease or starting any dashboard, hook and maintenance jobs.
+    if (args['remote-read-only']) {
+      if (args.cwd || args.mode || args['vector-backfill-limit'] !== undefined) {
+        throw new Error('Local project, profile and backfill flags cannot be used with --remote-read-only.');
+      }
+      const { startRemoteMcp } = await import('../../remote/mcp-listener.js');
+      return startRemoteMcp({
+        host: args.host || '127.0.0.1',
+        port: args.port,
+        timeoutMs: parseSessionTimeoutMs(process.env.MEMORIX_SESSION_TIMEOUT_MS),
+        maxSessions: parseMaxHttpSessions(process.env.MEMORIX_MAX_HTTP_SESSIONS),
+      });
+    }
+
     // This object belongs to the listener, never a session or a pooled runtime.
     const vectorBudget = { remaining: parseVectorBackfillLimit(args['vector-backfill-limit']) };
     const { createServer } = await import('node:http');
@@ -1707,6 +1728,12 @@ export default defineCommand({
 
       // MCP endpoint
       if (url.pathname === '/mcp') {
+        if (req.headers['mcp-project-origin'] !== undefined) {
+          req.resume();
+          res.writeHead(400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ error: 'Remote projects require a --remote-read-only listener.' }));
+          return;
+        }
         ensureMcpAccept(req);
 
         try {
