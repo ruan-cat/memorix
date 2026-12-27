@@ -101,9 +101,56 @@ The CLI selects the Git root using `--cwd` (alias `--project-root`), then `MEMOR
 
 The CLI requests `view: "cli"` on the existing search and detail tools. The default MCP response stays compact. The CLI view adds sanitized facts and concepts, observation metadata, matching fields and a retrieval receipt. File lists, attachment URLs, embeddings and agent allowlists are excluded. Search is lexical. `fast` uses title and narrative. The default `balanced` also searches facts and concepts. `thorough` adds FTS token prefixes or bounded literal alternatives for CJK and unindexed input. No profile invokes embedding, rewrite or reranking providers. The receipt reports the selected quality and actual mode. Candidate counts cover inspected eligible hits through the first extra result.
 
-An authorized search without matches succeeds with empty entries. A failed connection, revoked access, invalid binding or malformed response returns a nonzero exit code with a diagnostic on stderr. JSON reads produce no successful payload on failure. No local memory lookup or write is attempted. Unsupported commands, including writes, refresh-always, fallback budgets and session actions, also fail while selected. Use a compatible server before enabling this profile.
+An authorized search without matches succeeds with empty entries. A failed connection, revoked access, invalid binding or malformed response returns a nonzero exit code with a diagnostic on stderr. JSON reads produce no successful payload on failure. No local memory lookup or write is attempted. The read-only profile refuses writes, refresh-always, fallback budgets and session actions. Use a compatible server before enabling this profile.
 
 To explicitly return to local mode, replace the JSON with `{ "enabled": false }`. A missing profile also retains the local default. A broken selected profile fails closed. Keep any server process under a separate home with no client profile. Choosing the profile does not copy or migrate memories.
+
+## Manual CLI writes
+
+This experimental path targets an isolated, prepared SQLite database containing existing projects. Work on a disposable copy. Use the same account, confirmed origin mapping and private transport as for [manual reads](#manual-cli-reads). Keep a separate read-only service if a client needs the earlier configuration.
+
+1. Set the two server directories described under [HTTP MCP](#optional-http-mcp-mode). Give the service write access to the standalone memory database and its directory. Use SQLite DELETE journal mode. Keep the live access directory mounted read-only. Leave other Memorix processes and maintenance workers off this copy. Start `memorix serve-http --remote-read-write --host 127.0.0.1 --port 3211` in a separate home. The two remote server flags are mutually exclusive. The writer checks the snapshot and lets SQLite recover an interrupted transaction before accepting requests. It refuses WAL files and does not migrate databases.
+2. An operator grants writes to a subset of the device's read origins. Use `grantRemoteDevice(accessDir, { ...device, origins: [origin], writeOrigins: [origin] })` in the [issuance procedure](#local-administration). Deliver the new credential privately. Issuing a replacement rotates the credential and replaces the entire allowlist. Omitting `writeOrigins` leaves the device read-only.
+3. Install the device key as for reads. Opt in with the following user-level `~/.memorix/remote.json` on the client. A writer-enabled profile can still use the read commands. Keep the original two-field profile for older read-only CLIs, which reject the new field.
+
+```json
+{ "enabled": true, "endpoint": "http://127.0.0.1:3211/mcp", "write": true }
+```
+
+Run each example against your test checkout with a fresh operation ID per intended change. Replace 42 with the ID from the store receipt. The final two commands show equivalent ways to request the same archive.
+
+```bash
+memorix memory store --cwd /path/to/repo --topic-key release --title "Release" --text "Review the build first" --expected-revision 0 --operation-id create-42 --json
+memorix memory operation --cwd /path/to/repo --operation-id create-42 --json
+memorix memory resolve --cwd /path/to/repo --ids 42 --dry-run --json
+memorix memory resolve --cwd /path/to/repo --id 42 --expected-revision 1 --operation-id resolve-42 --json
+memorix memory archive --cwd /path/to/repo --id 42 --operation-id archive-42 --json
+memorix memory resolve --cwd /path/to/repo --id 42 --status archived --operation-id archive-42 --json
+```
+
+### Recovering an uncertain outcome
+
+Choose a unique, nonsecret `--operation-id` before sending a command that you may need to recover. Use 1–128 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit. The CLI generates a UUID when omitted. Saving your own ID also covers losing the CLI process before it can print one.
+
+| Observed result | Next action |
+| --- | --- |
+| Success with `receipt` | Record the ID and revision for each change. A later `replayed: true` returns this original result even if the row has since changed. Read current state separately. |
+| Nonzero exit with `outcome: unknown` | Read the operation ID from stderr. Restore connectivity, then run `memory operation` as an authorized writer in the same account and project. |
+| Lookup reports `not_found` | No committed receipt was visible at that instant. An earlier request may still be running. Retry only with the identical request and ID. |
+| `operation_conflict` or `revision_conflict` | The ID already belongs to another payload, or the expected topic revision is stale. Inspect the earlier receipt and current state before planning a new action. |
+| Access denied | Check all three opt-ins and the Git origin with the operator. Rotation and revocation affect lookup and replay too. |
+
+There is no automatic switch to local storage, retry queue or background delivery. `--operation-id` and `--expected-revision` on memory commands require an enabled remote profile. Keep backups of the entire database including the receipt table. Restoring a snapshot that predates the write also loses its replay record.
+
+### Write scope and retention
+
+Only modern stateless MCP exposes `memorix_operation` to a write-authorized device. Its actions are `store`, `resolve`, `archive` and `lookup`. The four existing tools remain read views. The binding returned by a read tool describes its own read capabilities. Legacy sessions remain read-only.
+
+- The server checks the grant and project on each request. The ledger key combines account, historical project ID and operation ID. The validated request digest includes its revision condition. The row, history, counters, projection work and metadata-only receipt commit in [one SQLite transaction](https://www.sqlite.org/lang_transaction.html). There is no receipt expiry job. A replay leaves the write generation unchanged.
+- `store` accepts project observations, an explicit topic key or the usual suggestion derived from type and title, plus entity, facts and concepts. Use a stable explicit key for later edits. Files, probes, private and team writes, actor overrides and store previews are unsupported. Revision 0 means create only. A positive `--expected-revision` checks the current body revision. Omitting it permits an update to the current eligible topic. With a fresh ID an identical normalized body is acknowledged as unchanged. A stale revision still fails. A new ID cannot protect an old retry after another edit.
+- `resolve` and `archive` accept up to 100 distinct positive IDs. A missing, private or out-of-project item rejects the whole change. The optional revision applies to each ID. `--dry-run` lists candidates and unavailable IDs without issuing a receipt or reserving an ID. Status changes keep the current body and revision. A resolved row can be archived. These commands do not physically delete the row or schedule expiry.
+- Eligible active topics retain up to 50 prior bodies. Resolving or archiving clears those prior topic snapshots. The receipt reports `historyRemoved` and retention limits. Remote store cannot restore an inactive topic. The receipt cannot reconstruct removed text. Back up the test database before irreversible history changes.
+- Search reads the current SQLite state. Changed observations queue project projection work and explicit active stores also queue claim derivation. The listener runs no worker, vector backfill or model calls. Pending jobs do not indicate that downstream indexes have been rebuilt.
 
 ## Request contract
 
@@ -124,4 +171,4 @@ A failure contains only `ok: false` and `code`. HTTP 400 signals `invalid_reques
 
 ## Read scope
 
-Only eligible, project-visible current records and retained visible topic history are exposed. Search matches title and narrative lexically, newest ID first. CJK queries use literal matching. There is no global search, write, file, vector or maintenance access. An absent FTS table also selects literal matching. The response reports the actual method as `fts` or `literal`. An inaccessible observation and a missing observation have the same empty result. A binding receipt carries no authority for later reads.
+Only eligible, project-visible current records and retained visible topic history are exposed. Search matches title and narrative lexically, newest ID first. CJK queries use literal matching. The reader has no global search, write, file, vector or maintenance access. An absent FTS table also selects literal matching. The response reports the actual method as `fts` or `literal`. An inaccessible observation and a missing observation have the same empty result. A binding receipt carries no authority for later reads.

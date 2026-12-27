@@ -170,6 +170,8 @@ models, memory behavior, or server defaults.
 
 The experimental [remote CLI profile](REMOTE_READER.md#manual-cli-reads) is selected only by the user's `~/.memorix/remote.json`. It is independent of the TOML lanes below. Keep the separate device key private. A project file cannot select this endpoint.
 
+The profile defaults to read-only. [Remote project writes](REMOTE_READER.md#manual-cli-writes) also require `"write": true`, an operator-issued write grant for the origin and a dedicated `serve-http --remote-read-write` listener. A selected but unavailable service never queues or redirects writes to the local database.
+
 ### `[agent]`
 
 Used by memcode's interactive coding agent.
