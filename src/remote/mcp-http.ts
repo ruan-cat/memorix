@@ -1,0 +1,189 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { CallToolRequestSchema, isInitializeRequest, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { createMcpHandler, fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
+import { toNodeHandler } from '@modelcontextprotocol/node';
+import { z } from 'zod/v4';
+import {
+  ensureMcpAccept, HttpPayloadTooLargeError, isLocalHttpRequest, parseJsonBody, patchMcpResponse,
+} from '../cli/commands/http-mcp-transport.js';
+import { createMcpStartupDiscoverResult, getMcpServerInfo, MCP_MODERN_PROTOCOL_VERSION } from '../server/mcp-discovery.js';
+import { callRemoteTool, remoteTools } from './mcp-tools.js';
+import { normalizeRemoteOrigin } from './origin.js';
+import { readRemoteProject, type RemoteReadConfig } from './reader.js';
+
+const tools: Tool[] = Object.entries(remoteTools).map(([name, { description, schema }]) => ({
+  name, description, annotations: { readOnlyHint: true, openWorldHint: false },
+  inputSchema: z.toJSONSchema(schema, { target: 'draft-7', io: 'input' }) as Tool['inputSchema'],
+}));
+
+interface Options extends RemoteReadConfig {
+  timeoutMs: number;
+  maxSessions: number;
+  now?: () => number;
+}
+
+interface Session {
+  transport: StreamableHTTPServerTransport;
+  owner: string;
+  touched: number;
+  active: number;
+}
+
+function fail(res: ServerResponse, status: number, message: string): void {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message } }));
+}
+
+// Register only read operations. A legacy transport keeps the origin, never a
+// bearer credential. Its SDK supplies the current HTTP request's authInfo.
+function legacyServer(config: RemoteReadConfig, origin: string) {
+  const server = new Server(getMcpServerInfo(), { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
+  server.setRequestHandler(CallToolRequestSchema, ({ params }, extra) =>
+    callRemoteTool(config, extra.authInfo?.token ?? '', origin, params.name, params.arguments ?? {}));
+  return server;
+}
+
+export function createRemoteMcpHandler(options: Options) {
+  const { timeoutMs, maxSessions, now = Date.now } = options;
+  const sessions = new Map<string, Session>();
+  let pending = 0;
+
+  function expireIdle() {
+    if (!timeoutMs) return;
+    const cutoff = now() - timeoutMs;
+    for (const [id, session] of sessions) {
+      if (session.active || session.touched > cutoff) continue;
+      sessions.delete(id);
+      void session.transport.close().catch(() => {});
+    }
+  }
+  const sweep = timeoutMs ? setInterval(expireIdle, Math.min(timeoutMs, 60_000)).unref() : undefined;
+
+  // The modern SDK builds one server per request. There is no project cache,
+  // session, file-system binding or persistent handle in this mode.
+  const modern = toNodeHandler(createMcpHandler(({ requestInfo }) => {
+    const server = new McpServer(getMcpServerInfo());
+    const token = requestInfo?.headers.get('authorization')?.slice(7) ?? '';
+    const origin = requestInfo?.headers.get('mcp-project-origin') ?? '';
+    for (const tool of tools) {
+      server.registerTool(tool.name, {
+        description: tool.description, inputSchema: fromJsonSchema(tool.inputSchema),
+        annotations: tool.annotations,
+      }, async (args) => callRemoteTool(options, token, origin, tool.name, args));
+    }
+    return server;
+  }, { legacy: 'reject', responseMode: 'auto' }));
+
+  async function route(req: IncomingMessage, res: ServerResponse) {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isLocalHttpRequest(req.headers.host, req.headers.origin)) return fail(res, 403, 'Local transport required');
+    if (req.method === 'GET' && req.url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok', mode: 'remote-read-only' }));
+      return;
+    }
+    if (req.url !== '/mcp') return fail(res, 404, 'Not found');
+    if (req.method !== 'POST' && req.method !== 'DELETE') {
+      res.setHeader('Allow', 'POST, DELETE');
+      return fail(res, 405, 'Method not allowed');
+    }
+    const headers = req.headersDistinct;
+    const credential = /^Bearer ([a-zA-Z0-9_-]{43})$/i.exec(req.headers.authorization ?? '')?.[1];
+    if (!credential || headers.authorization?.length !== 1) {
+      res.setHeader('WWW-Authenticate', 'Bearer');
+      return fail(res, 401, 'Device credential required');
+    }
+    if (headers['mcp-project-root'] || headers['mcp-project-handle'] ||
+        (headers['mcp-session-id'] && headers['mcp-session-id'].length !== 1)) {
+      return fail(res, 400, 'Unsupported project or session selector');
+    }
+    const origins = headers['mcp-project-origin'];
+    const origin = origins?.length === 1 && normalizeRemoteOrigin(origins[0]);
+    if (!origin) return fail(res, 403, 'Access denied');
+    const binding = readRemoteProject(options, credential, { action: 'bind', origin });
+    if (!binding.ok) {
+      if (binding.code === 'unavailable') return fail(res, 503, 'Read store unavailable');
+      return fail(res, 403, 'Access denied');
+    }
+    const owner = createHash('sha256').update(JSON.stringify([credential, origin, binding.binding.projectId])).digest('hex');
+    const sessionId = headers['mcp-session-id']?.[0];
+    ensureMcpAccept(req);
+    const body = req.method === 'POST' ? await parseJsonBody(req, 64 * 1024) : undefined;
+    expireIdle();
+    if (sessionId !== undefined) {
+      const session = sessions.get(sessionId);
+      if (!session || session.owner !== owner) return fail(res, 404, 'Initialize a new MCP session');
+      if (req.headers['mcp-protocol-version'] === MCP_MODERN_PROTOCOL_VERSION || req.headers['mcp-stateless'] === 'true') {
+        return fail(res, 400, 'Stateless MCP cannot use a session');
+      }
+      session.active++;
+      try {
+        patchMcpResponse(res);
+        const request = Object.assign(req, { auth: { token: credential, clientId: owner, scopes: ['project:read'] } });
+        await session.transport.handleRequest(request, res, body);
+      } finally {
+        session.touched = now();
+        session.active--;
+      }
+      return;
+    }
+    if (req.method !== 'POST') return fail(res, 400, 'Session ID required');
+    const message = body as { method?: string; params?: { _meta?: unknown }; id?: unknown } | undefined;
+    const discover = message?.method === 'server/discover';
+    if (discover && !req.headers['mcp-protocol-version'] && !req.headers['mcp-method'] &&
+        req.headers['mcp-stateless'] !== 'true' && !message?.params?._meta) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: message?.id ?? null, result: createMcpStartupDiscoverResult(getMcpServerInfo()) }));
+      return;
+    }
+    if (discover || req.headers['mcp-protocol-version'] === MCP_MODERN_PROTOCOL_VERSION ||
+        req.headers['mcp-stateless'] === 'true') {
+      await modern(req, res, body);
+      return;
+    }
+    if (!isInitializeRequest(body)) return fail(res, 400, 'Initialize an MCP session first');
+    if (sessions.size + pending >= maxSessions) return fail(res, 429, 'Session limit reached');
+    const server = legacyServer(options, origin);
+    const session: Session = {
+      owner, touched: now(), active: 1,
+      transport: new StreamableHTTPServerTransport({
+        sessionIdGenerator: randomUUID, enableJsonResponse: true,
+        onsessioninitialized: id => { sessions.set(id, session); },
+      }),
+    };
+    const transport = session.transport;
+    transport.onclose = () => { if (transport.sessionId) sessions.delete(transport.sessionId); };
+    pending++;
+    try {
+      await server.connect(transport);
+      patchMcpResponse(res);
+      await transport.handleRequest(req, res, body);
+    } finally {
+      pending--;
+      session.active--;
+      if (!transport.sessionId) await transport.close();
+    }
+  }
+
+  return {
+    async handle(req: IncomingMessage, res: ServerResponse) {
+      try {
+        await route(req, res);
+      } catch (error) {
+        if (res.headersSent) res.destroy();
+        else if (error instanceof HttpPayloadTooLargeError) fail(res, 413, 'Payload too large');
+        else if (error instanceof SyntaxError) fail(res, 400, 'Invalid JSON');
+        else fail(res, 500, 'MCP request failed');
+      }
+    },
+    async close() {
+      clearInterval(sweep);
+      await Promise.allSettled([...sessions.values()].map(entry => entry.transport.close()));
+      sessions.clear();
+    },
+  };
+}
