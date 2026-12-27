@@ -35,6 +35,8 @@ export interface CreateMemorixServerOptions {
    */
   deferProjectRuntimeInit?: boolean;
   dashboardMode?: 'standalone' | 'control-plane';
+  /** Only the HTTP listener can opt into background vector maintenance. */
+  vectorBudget?: import('../runtime/project-maintenance.js').VectorBackfillBudget;
   dashboardPort?: number;
   toolProfile?: ToolProfile;
   /**
@@ -131,7 +133,7 @@ export interface ServerContext {
   blockCoveredAutopilotEvidence(toolName: string, observationIds: number[], force?: boolean): ToolTextResponse | null;
   blockReadOnlyAutopilotWrite(overrideReadOnly?: boolean): ToolTextResponse | null;
 
-  ensureProjectRuntimeInitialized(): Promise<void>;
+  ensureProjectRuntimeInitialized(toolName?: string): Promise<void>;
   switchProject(newCwd: string, source?: ProjectBindingSource): Promise<boolean>;
   getDerivedViewsStatus(): Promise<Record<string, DerivedViewStatus>>;
 }

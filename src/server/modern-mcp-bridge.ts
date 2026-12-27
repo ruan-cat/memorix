@@ -254,7 +254,7 @@ export async function createModernMcpRuntime(
             await withBusinessRuntimeQueue(async () => {
               await runtime.activateProjectRuntime();
               if (shouldAwaitProjectRuntime(tool.name)) {
-                await runtime.context.ensureProjectRuntimeInitialized();
+                await runtime.context.ensureProjectRuntimeInitialized(tool.name);
               }
               const parsedArgs = tool.parseArgs(rawArgs);
               return await tool.handler(parsedArgs, request.mcpReq.signal);

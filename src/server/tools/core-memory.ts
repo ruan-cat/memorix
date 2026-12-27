@@ -1,13 +1,13 @@
 import { z } from 'zod/v4';
 import { readTopicDetail, validateTopicKey } from '../../memory/topic-detail.js';
-import { storeObservation, getAllObservations } from '../../memory/observations.js';
+import { storeObservation, getAllObservations, prepareUnboundSearchIndex } from '../../memory/observations.js';
 import { withFreshIndex } from '../../memory/freshness.js';
 import { getObservationStore } from '../../store/obs-store.js';
 import { checkProjectAttribution } from '../../memory/attribution-guard.js';
 import { createAutoRelations } from '../../memory/auto-relations.js';
 import { extractEntities } from '../../memory/entity-extractor.js';
 import { canManageObservation, canReadObservation, filterReadableObservations, resolveObservationVisibility } from '../../memory/visibility.js';
-import { compactSearch, compactTimeline, compactDetail } from '../../compact/engine.js';
+import { compactSearch, compactTimeline, compactDetail, normalizeMemoryBrowseQuery } from '../../compact/engine.js';
 import { formatEntryRef } from '../../compact/index-format.js';
 import { resolveAliases } from '../../project/aliases.js';
 import { EvidenceCardStore } from '../../store/evidence-store.js';
@@ -818,6 +818,14 @@ export function registerCoreMemoryTools(registrar: ToolRegistrar, ctx: ServerCon
         return { content: [{ type: 'text' as const, text: read(query, { limit, maxTokens }).formatted }] };
       }
 
+      // The shared HTTP service can read SQLite before any project is bound.
+      // Never hydrate a shadow corpus just to make the first query work.
+      const http = ctx.dashboardMode === 'control-plane';
+      const durableRead = http && getObservationStore().hasLexicalIndex?.() === true;
+      if (http && !durableRead && scope === 'global' && !ctx.projectResolved && normalizeMemoryBrowseQuery(query)) {
+        await prepareUnboundSearchIndex(ctx.projectDir);
+      }
+
       // Session dedup scope: prefer the active session id, fall back to the
       // bound project. Best-effort bookkeeping — losing it only costs one
       // redundant result row, never data.
@@ -828,8 +836,7 @@ export function registerCoreMemoryTools(registrar: ToolRegistrar, ctx: ServerCon
         if (active) surfacedKey = `session:${active.id}`;
       } catch { /* fall back to the project key */ }
 
-      return withFreshIndex(async () => {
-
+      // compactSearch owns the freshness check for in-memory reads.
       const safeLimit = limit != null ? coerceNumber(limit, 20) : undefined;
       const safeMaxTokens = maxTokens != null ? coerceNumber(maxTokens, 0) : undefined;
 
@@ -837,6 +844,7 @@ export function registerCoreMemoryTools(registrar: ToolRegistrar, ctx: ServerCon
       const TIMEOUT_MS = 30000;
       const searchPromise = compactSearch({
         query,
+        durableRead,
         limit: safeLimit,
         type: type as ObservationType | undefined,
         maxTokens: safeMaxTokens,
@@ -911,7 +919,6 @@ export function registerCoreMemoryTools(registrar: ToolRegistrar, ctx: ServerCon
           retrieval: result.receipt,
         },
       };
-      }, { loadCorpus: false }); // withFreshIndex
     },
   );
 

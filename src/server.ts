@@ -50,7 +50,7 @@ function createV1ToolRegistrar(server: McpServer, ctx: ServerContext): ToolRegis
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const wrappedHandler = async (args: any, extra?: { signal?: AbortSignal }) => {
         if (shouldAwaitProjectRuntime(name)) {
-          await ctx.ensureProjectRuntimeInitialized();
+          await ctx.ensureProjectRuntimeInitialized(name);
         }
         return await handler(args, extra?.signal);
       };

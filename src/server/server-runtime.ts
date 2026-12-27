@@ -108,6 +108,8 @@ export async function createMemorixRuntime(
   const deferProjectInitUntilBound = options.deferProjectInitUntilBound ?? false;
   const deferProjectRuntimeInit = options.deferProjectRuntimeInit ?? false;
   const dashboardMode = options.dashboardMode ?? (sharedTeam ? 'control-plane' : 'standalone');
+  const http = dashboardMode === 'control-plane';
+  const canBackfill = () => !http || (options.vectorBudget?.remaining ?? 0) > 0;
   const configuredDashboardPort = options.dashboardPort ?? (dashboardMode === 'control-plane' ? 3211 : 3210);
   const toolProfile = resolveToolProfile({
     explicit: options.toolProfile,
@@ -261,7 +263,9 @@ export async function createMemorixRuntime(
     await graphManager.init();
     await initObservations(projectDir);
 
-    const indexed = await prepareSearchIndex();
+    const indexed = await prepareSearchIndex(http
+      ? { vectorMaintenance: canBackfill() ? 'detect' : 'off' }
+      : undefined);
     if (indexed > 0) {
       console.error(`[memorix] Prepared search index for ${indexed} observations in project: ${project.id}`);
     }
@@ -289,8 +293,10 @@ export async function createMemorixRuntime(
     runtimeHydratedForDir = projectDir;
   }
 
-  const ensureProjectRuntimeInitialized = async (): Promise<void> => {
+  const canReadWithoutHydration = () => http && !canBackfill() && getObservationStore().hasLexicalIndex?.();
+  const ensureProjectRuntimeInitialized = async (toolName?: string): Promise<void> => {
     if (!projectResolved) return;
+    if (toolName === 'memorix_search' && canReadWithoutHydration()) return;
     if (runtimeHydratedForDir === projectDir) {
       if (projectRuntimeInitPromise) await projectRuntimeInitPromise;
       return;
@@ -333,6 +339,12 @@ export async function createMemorixRuntime(
     }
     refreshRuntimeContext();
     initLLM({ projectRoot: project.rootPath });
+    // A stateless client may bind its root on the first request, without
+    // going through switchProject. Only explicit maintenance can warm it here.
+    if (http && canBackfill() && !maintenanceWorker && !transportClosed) {
+      await ensureProjectRuntimeInitialized();
+      await startProjectMaintenanceWorker();
+    }
   };
 
   let maintenanceWorker: { stop(options?: { pauseGraph?: boolean }): void } | null = null;
@@ -355,8 +367,12 @@ export async function createMemorixRuntime(
     ]);
     if (generation !== maintenanceGeneration) return;
     const queue = new MaintenanceJobStore(projectDir);
-    const vectorStatus = observations.getVectorStatus(project.id);
-    if (vectorStatus.missing > 0) {
+    if (http && canBackfill()) {
+      await projectRuntimeInitPromise;
+      await observations.waitForMissingVectorDetection();
+      if (generation !== maintenanceGeneration || transportClosed) return;
+    }
+    if (canBackfill() && observations.getVectorStatus(project.id).missing > 0) {
       queue.enqueue({
         projectId: project.id,
         kind: 'vector-backfill',
@@ -414,12 +430,14 @@ export async function createMemorixRuntime(
       // Code Memory is optional; a failed metadata probe must not affect MCP.
     }
 
-    if (generation !== maintenanceGeneration) return;
-    const worker = options.dashboardMode === 'control-plane'
+    if (generation !== maintenanceGeneration || !canBackfill()) return;
+    const worker = http
       ? new MaintenanceJobWorker(
         queue,
-        maintenance.createProjectMaintenanceHandler(project.id, projectDir, project.rootPath),
-        { projectId: project.id, kinds: ['vector-backfill'], pollIntervalMs: 2_000 },
+        maintenance.createProjectMaintenanceHandler(project.id, projectDir, project.rootPath, {
+          vectorBudget: options.vectorBudget,
+        }),
+        { projectId: project.id, kinds: ['vector-backfill'], pollIntervalMs: 2_000, canClaim: canBackfill },
       )
       : new MaintenanceJobWorker(
         queue,
@@ -672,9 +690,14 @@ export async function createMemorixRuntime(
     writeLastProjectRoot(project.rootPath);
     runtimeHydratedForDir = null;
     projectRuntimeInitPromise = null;
-    void ensureProjectRuntimeInitialized().catch((err) => {
-      console.error(`[memorix] Background project runtime init failed: ${err instanceof Error ? err.message : err}`);
-    });
+    if (canReadWithoutHydration()) {
+      // Restore stores and config now. Writes still await the full runtime.
+      await activateProjectRuntime();
+    } else {
+      void ensureProjectRuntimeInitialized().catch((err) => {
+        console.error(`[memorix] Background project runtime init failed: ${err instanceof Error ? err.message : err}`);
+      });
+    }
     try {
       await startProjectMaintenanceWorker();
     } catch {

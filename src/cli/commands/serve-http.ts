@@ -71,6 +71,14 @@ export function parseSessionTimeoutMs(raw: string | undefined): number {
   return Math.floor(parsed);
 }
 
+export function parseVectorBackfillLimit(raw: unknown): number {
+  if (raw === undefined) return 0;
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+    throw new Error('--vector-backfill-limit must be a non-negative integer');
+  }
+  return Number(raw);
+}
+
 export function parseHttpBodyLimit(raw: string | undefined): number {
   const value = raw?.trim();
   if (!value) return DEFAULT_HTTP_BODY_LIMIT_BYTES;
@@ -242,8 +250,15 @@ export default defineCommand({
       description: 'Tool profile to expose (micro, lite, team, full; default: team; coordination join remains explicit)',
       required: false,
     },
+    'vector-backfill-limit': {
+      type: 'string',
+      description: 'Maximum background vector document attempts across all HTTP sessions (default: 0)',
+      required: false,
+    },
   },
   run: async ({ args }) => {
+    // This object belongs to the listener, never a session or a pooled runtime.
+    const vectorBudget = { remaining: parseVectorBackfillLimit(args['vector-backfill-limit']) };
     const { createServer } = await import('node:http');
     const { randomUUID } = await import('node:crypto');
     const { StreamableHTTPServerTransport } = await import(
@@ -424,6 +439,7 @@ export default defineCommand({
         try {
           const runtime = await createModernMcpRuntime({
             projectRoot: root,
+            vectorBudget,
             bindingTransport: 'stateless-http',
             ...(binding
               ? {
@@ -884,6 +900,7 @@ export default defineCommand({
               dashboardMode: 'control-plane',
               dashboardPort: port,
               toolProfile,
+              vectorBudget,
               bindingTransport: 'legacy-http',
               projectBinding: binding,
             },
