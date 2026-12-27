@@ -145,6 +145,21 @@ Browser requests must also have a local HTTP or HTTPS Origin. Native clients
 can omit Origin. A proxy forwarding to a loopback listener should set the
 upstream Host to the local endpoint.
 
+HTTP search reads the persisted lexical and semantic indices. It does not
+generate missing document vectors. When there is no compatible vector table,
+search falls back to lexical retrieval without calling the embedding API.
+For a cold API configuration, provide the matching embedding dimensions or
+retain the provider's cached dimensions.
+
+Background vector backfill is off by default in `memorix serve-http`.
+Pass `--vector-backfill-limit 24` to allow up to 24 document attempts for
+the lifetime of that server process. All projects and HTTP sessions share the
+limit. Failed attempts count, and reconnecting does not renew it. A restart
+applies the startup option again. Zero disables backfill. This limit covers
+background recovery only. Query embeddings and explicit memory writes are
+separate operations, and provider billing may depend on tokens or requests.
+Local CLI and stdio maintenance retain their existing behavior.
+
 If you want the simplest setup, configure `~/.memorix/config.toml` once and stop
 there. Add `<git-root>/memorix.toml` only when a repository needs different
 models, memory behavior, or server defaults.
