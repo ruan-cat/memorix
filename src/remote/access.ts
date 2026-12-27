@@ -68,8 +68,20 @@ export function registerRemoteProject(directory: string, input: {
   });
 }
 
-function digest(credential: string): string {
+export function deviceDigest(credential: string): string {
   return createHash('sha256').update(credential).digest('hex');
+}
+
+/** At the session limit, check just the bounded set of previously admitted devices. */
+export function activeDeviceDigests(directory: string, digests: string[]): Set<string> {
+  const db = openReadOnly(registryPath(directory));
+  try {
+    const rows = db.prepare('SELECT digest FROM devices WHERE digest IN (SELECT value FROM json_each(?))')
+      .all(JSON.stringify(digests));
+    return new Set(rows.map(row => String(row.digest)));
+  } finally {
+    db.close();
+  }
 }
 
 /** Issue once or rotate a device credential, replacing its complete allowlist atomically. */
@@ -83,7 +95,7 @@ export function grantRemoteDevice(directory: string, input: Device & { origins: 
     const credential = randomBytes(32).toString('base64url');
     db.prepare('DELETE FROM devices WHERE account_id=? AND device_id=?').run(accountId, deviceId);
     db.prepare('INSERT INTO devices (account_id, device_id, digest) VALUES (?, ?, ?)')
-      .run(accountId, deviceId, digest(credential));
+      .run(accountId, deviceId, deviceDigest(credential));
     const grant = db.prepare(`
       INSERT INTO grants (account_id, device_id, origin)
       SELECT account_id, ?, origin FROM projects WHERE account_id=? AND origin=?
@@ -115,7 +127,7 @@ export function authorizeRemoteRead(directory: string, credential: string, remot
       JOIN grants g ON g.account_id=d.account_id AND g.device_id=d.device_id
       JOIN projects p ON p.origin=g.origin AND p.account_id=g.account_id
       WHERE d.digest=? AND g.origin=?
-    `).get(digest(credential), origin);
+    `).get(deviceDigest(credential), origin);
     return typeof row?.project_id === 'string' ? row.project_id : null;
   } finally {
     db.close();

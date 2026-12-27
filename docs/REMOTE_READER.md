@@ -64,6 +64,8 @@ Tool results include `structuredContent` and text. This mode does not provide st
 
 Legacy clients initialize a session whose ID is pinned to the device and origin. Expiration, termination or server restart causes HTTP 404 for that session, after which the client must initialize again. `MEMORIX_SESSION_TIMEOUT_MS` uses the same timeout parser as the normal listener. Modern protocol `2026-07-28` uses per-request metadata and does not issue session IDs or project handles.
 
+`MEMORIX_MAX_HTTP_SESSIONS` limits concurrent legacy sessions. If the limit is reached, a new initialization can reclaim idle sessions whose device credentials were rotated or revoked. Live grants and in-flight requests are retained. The server responds with HTTP 429 if no slot is available.
+
 `GET /health` reports the mode for liveness only. Existing manual clients on normal endpoints are unaffected.
 
 ## Request contract

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -10,6 +10,7 @@ import {
   ensureMcpAccept, HttpPayloadTooLargeError, isLocalHttpRequest, parseJsonBody, patchMcpResponse,
 } from '../cli/commands/http-mcp-transport.js';
 import { createMcpStartupDiscoverResult, getMcpServerInfo, MCP_MODERN_PROTOCOL_VERSION } from '../server/mcp-discovery.js';
+import { activeDeviceDigests, deviceDigest } from './access.js';
 import { callRemoteTool, remoteTools } from './mcp-tools.js';
 import { normalizeRemoteOrigin } from './origin.js';
 import { readRemoteProject, type RemoteReadConfig } from './reader.js';
@@ -27,7 +28,9 @@ interface Options extends RemoteReadConfig {
 
 interface Session {
   transport: StreamableHTTPServerTransport;
-  owner: string;
+  device: string;
+  origin: string;
+  projectId: string;
   touched: number;
   active: number;
 }
@@ -50,15 +53,19 @@ function legacyServer(config: RemoteReadConfig, origin: string) {
 export function createRemoteMcpHandler(options: Options) {
   const { timeoutMs, maxSessions, now = Date.now } = options;
   const sessions = new Map<string, Session>();
-  let pending = 0;
+  const pending = new Set<Session>();
 
-  function expireIdle() {
-    if (!timeoutMs) return;
-    const cutoff = now() - timeoutMs;
+  function retireIdle(expired: (session: Session) => boolean) {
     for (const [id, session] of sessions) {
-      if (session.active || session.touched > cutoff) continue;
+      if (session.active || !expired(session)) continue;
       sessions.delete(id);
       void session.transport.close().catch(() => {});
+    }
+  }
+  function expireIdle() {
+    if (timeoutMs) {
+      const cutoff = now() - timeoutMs;
+      retireIdle(session => session.touched <= cutoff);
     }
   }
   const sweep = timeoutMs ? setInterval(expireIdle, Math.min(timeoutMs, 60_000)).unref() : undefined;
@@ -109,21 +116,24 @@ export function createRemoteMcpHandler(options: Options) {
       if (binding.code === 'unavailable') return fail(res, 503, 'Read store unavailable');
       return fail(res, 403, 'Access denied');
     }
-    const owner = createHash('sha256').update(JSON.stringify([credential, origin, binding.binding.projectId])).digest('hex');
+    const device = deviceDigest(credential);
+    const projectId = binding.binding.projectId;
     const sessionId = headers['mcp-session-id']?.[0];
     ensureMcpAccept(req);
     const body = req.method === 'POST' ? await parseJsonBody(req, 64 * 1024) : undefined;
     expireIdle();
     if (sessionId !== undefined) {
       const session = sessions.get(sessionId);
-      if (!session || session.owner !== owner) return fail(res, 404, 'Initialize a new MCP session');
+      if (!session || session.device !== device || session.origin !== origin || session.projectId !== projectId) {
+        return fail(res, 404, 'Initialize a new MCP session');
+      }
       if (req.headers['mcp-protocol-version'] === MCP_MODERN_PROTOCOL_VERSION || req.headers['mcp-stateless'] === 'true') {
         return fail(res, 400, 'Stateless MCP cannot use a session');
       }
       session.active++;
       try {
         patchMcpResponse(res);
-        const request = Object.assign(req, { auth: { token: credential, clientId: owner, scopes: ['project:read'] } });
+        const request = Object.assign(req, { auth: { token: credential, clientId: 'remote-reader', scopes: ['project:read'] } });
         await session.transport.handleRequest(request, res, body);
       } finally {
         session.touched = now();
@@ -146,24 +156,34 @@ export function createRemoteMcpHandler(options: Options) {
       return;
     }
     if (!isInitializeRequest(body)) return fail(res, 400, 'Initialize an MCP session first');
-    if (sessions.size + pending >= maxSessions) return fail(res, 429, 'Session limit reached');
+    if (sessions.size + pending.size >= maxSessions) {
+      // A retired device may never contact the server again, even when idle
+      // expiry is disabled. Never displace a live grant to admit another one.
+      const devices = [...new Set([...sessions.values()].map(session => session.device))];
+      const current = activeDeviceDigests(options.accessDir, devices);
+      retireIdle(session => !current.has(session.device));
+      if (sessions.size + pending.size >= maxSessions) return fail(res, 429, 'Session limit reached');
+    }
     const server = legacyServer(options, origin);
     const session: Session = {
-      owner, touched: now(), active: 1,
+      device, origin, projectId, touched: now(), active: 1,
       transport: new StreamableHTTPServerTransport({
         sessionIdGenerator: randomUUID, enableJsonResponse: true,
-        onsessioninitialized: id => { sessions.set(id, session); },
+        onsessioninitialized: id => {
+          pending.delete(session);
+          sessions.set(id, session);
+        },
       }),
     };
     const transport = session.transport;
     transport.onclose = () => { if (transport.sessionId) sessions.delete(transport.sessionId); };
-    pending++;
+    pending.add(session);
     try {
       await server.connect(transport);
       patchMcpResponse(res);
       await transport.handleRequest(req, res, body);
     } finally {
-      pending--;
+      pending.delete(session);
       session.active--;
       if (!transport.sessionId) await transport.close();
     }

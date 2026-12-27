@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { createRemoteMcpHandler } from '../../src/remote/mcp-http.js';
+import { grantRemoteDevice, revokeRemoteDevice } from '../../src/remote-reader.js';
 import { makeRemoteMcpFixture } from './mcp-fixture.js';
 
 describe('remote MCP HTTP boundaries', () => {
@@ -63,4 +64,51 @@ describe('remote MCP HTTP boundaries', () => {
       vi.unstubAllEnvs();
     }
   });
+});
+
+it('reclaims session capacity immediately after device rotation and revocation', async () => {
+  vi.stubEnv('MEMORIX_EMBEDDING', 'off');
+  const f = await makeRemoteMcpFixture();
+  const remote = createRemoteMcpHandler({ ...f.config, timeoutMs: 0, maxSessions: 1 });
+  const http = createServer(remote.handle);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      http.once('error', reject);
+      http.listen(0, '127.0.0.1', resolve);
+    });
+    const address = http.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+    const initialize = async (credential: string) => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${credential}`, 'mcp-project-origin': f.origin,
+          'content-type': 'application/json', accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+          protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'capacity-test', version: '1.0.0' },
+        } }),
+      });
+      const session = response.headers.get('mcp-session-id');
+      await response.arrayBuffer();
+      return { status: response.status, session };
+    };
+    const first = await initialize(f.credential);
+    expect(first.status).toBe(200);
+    expect(Boolean(first.session)).toBe(true);
+    expect((await initialize(f.otherCredential)).status).toBe(429);
+    const rotated = grantRemoteDevice(f.config.accessDir, { ...f.laptop, origins: [f.origin] });
+    const second = await initialize(rotated);
+    expect(second.status).toBe(200);
+    expect(Boolean(second.session && second.session !== first.session)).toBe(true);
+    expect(revokeRemoteDevice(f.config.accessDir, f.laptop)).toBe(true);
+    const third = await initialize(f.otherCredential);
+    expect(third.status).toBe(200);
+    expect(Boolean(third.session && third.session !== first.session && third.session !== second.session)).toBe(true);
+  } finally {
+    if (http.listening) await new Promise<void>((resolve, reject) => http.close(error => error ? reject(error) : resolve()));
+    await remote.close();
+    await f.cleanup();
+    vi.unstubAllEnvs();
+  }
 });
