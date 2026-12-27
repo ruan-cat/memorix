@@ -1,6 +1,6 @@
 # Experimental remote reader
 
-`memorix/remote-reader` is an experimental opt-in API for Node.js 22.19 or newer. Importing it starts no listener and grants no access. The optional HTTP MCP mode below uses the same reader. Normal CLI and MCP workflows are unchanged.
+`memorix/remote-reader` is an experimental opt-in API for Node.js 22.19 or newer. Importing it starts no listener and grants no access. The [optional HTTP MCP mode](#optional-http-mcp-mode) uses the same reader. Local Git binding remains the default.
 
 ## Local administration
 
@@ -51,7 +51,7 @@ The operator can serve a consistent standalone SQLite backup in rollback journal
 
 The experimental native listener can be started with `memorix serve-http --remote-read-only --host 127.0.0.1 --port 3211`. Set `MEMORIX_REMOTE_DATA_DIR` and `MEMORIX_REMOTE_ACCESS_DIR` to separate prepared absolute directories. The listener does not discover configuration. Use secure private forwarding to reach the loopback listener. Do not set `MEMORIX_HTTP_AUTH_TOKEN` or use local `--cwd`, `--mode` or `--vector-backfill-limit` options in this mode.
 
-Every request to `/mcp` requires a per-device bearer credential in `Authorization` and the complete Git HTTPS or SSH origin in `Mcp-Project-Origin`. Do not send local project-root or project-handle headers. The resident local mode rejects the remote origin header and the local Git default remains unchanged. Revoked or rotated credentials are denied.
+Every request to the read-only `/mcp` endpoint requires a per-device bearer credential in `Authorization` and the complete Git HTTPS or SSH origin in `Mcp-Project-Origin`. Do not send local project-root or project-handle headers. Only set the origin header for this dedicated listener. The ordinary local `/mcp` endpoint now returns HTTP 400 if a client sends that header.
 
 | Tool | Read-only behavior |
 | --- | --- |
@@ -62,11 +62,13 @@ Every request to `/mcp` requires a per-device bearer credential in `Authorizatio
 
 Tool results include `structuredContent` and text. This mode does not provide stored business sessions, a dashboard, write tools or vector tools.
 
-Legacy clients initialize a session whose ID is pinned to the device and origin. Expiration, termination or server restart causes HTTP 404 for that session, after which the client must initialize again. `MEMORIX_SESSION_TIMEOUT_MS` uses the same timeout parser as the normal listener. Modern protocol `2026-07-28` uses per-request metadata and does not issue session IDs or project handles.
+The listener checks device access before looking up any session. Missing credentials return HTTP 401. A revoked or replaced credential or a denied origin returns HTTP 403, even on a previously authorized connection. Check the device grant and origin before retrying.
+
+Legacy clients initialize a session pinned to the device, normalized origin and historical project ID. An authorized request with an expired, terminated, mismatched or pre-restart session returns HTTP 404. Confirm the intended origin and initialize a fresh session for it. `MEMORIX_SESSION_TIMEOUT_MS` uses the same timeout parser as the normal listener. Modern protocol `2026-07-28` uses per-request metadata and does not issue session IDs or project handles.
 
 `MEMORIX_MAX_HTTP_SESSIONS` limits concurrent legacy sessions. If the limit is reached, a new initialization can reclaim idle sessions whose device credentials were rotated or revoked. Live grants and in-flight requests are retained. The server responds with HTTP 429 if no slot is available.
 
-`GET /health` reports the mode for liveness only. Existing manual clients on normal endpoints are unaffected.
+`GET /health` reports the mode for liveness only. Use `memorix_session_start` to check the selected binding and capabilities.
 
 ## Request contract
 

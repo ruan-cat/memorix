@@ -37,7 +37,7 @@ It also exposes a CLI for terminal workflows. The CLI is not a raw mirror of MCP
 
 ## TypeScript SDK
 
-For a host that needs device-authorized, read-only project access without a server checkout, see the optional [remote reader](REMOTE_READER.md). It has a separate import and does not change the SDK or MCP defaults.
+For device-authorized project reads without a server checkout, use the experimental [remote reader](REMOTE_READER.md) or a dedicated [read-only HTTP MCP listener](REMOTE_READER.md#optional-http-mcp-mode). Both require an operator to register the origin and grant device access. Local Git binding remains the default.
 
 Run this as an ES module in a Git checkout with `memorix` installed as a dependency.
 The write is deliberate. It saves a project convention that another assistant can retrieve.

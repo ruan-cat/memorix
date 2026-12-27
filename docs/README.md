@@ -27,6 +27,7 @@ The public docs are organized by user intent:
 | Connect an IDE or AI coding agent manually over MCP | [SETUP.md](SETUP.md#4-manual-mcp-client-setup) |
 | Understand plugin, rules, hooks, skills, and MCP support | [INTEGRATIONS.md](INTEGRATIONS.md) |
 | Run the HTTP service in Docker | [DOCKER.md](DOCKER.md) |
+| Read an authorized project over HTTP MCP without a server checkout | [Experimental read-only listener](REMOTE_READER.md#optional-http-mcp-mode) |
 | Try the bundled terminal agent | [MEMCODE.md](MEMCODE.md) |
 
 ---
