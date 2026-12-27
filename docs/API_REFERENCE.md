@@ -63,6 +63,8 @@ try {
 
 ## CLI recipes
 
+For a separately configured read-only service, see [manual CLI reads](REMOTE_READER.md#manual-cli-reads). The profile supports search, observation detail and a bounded context. Use the default local mode for the other recipes below.
+
 Run individual commands as needed. Inspect a Markdown export with `--dry-run` before writing files. Replace example paths and identifiers with your own.
 
 ```bash

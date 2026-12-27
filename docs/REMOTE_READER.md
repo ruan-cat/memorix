@@ -70,6 +70,41 @@ Legacy clients initialize a session pinned to the device, normalized origin and 
 
 `GET /health` reports the mode for liveness only. Use `memorix_session_start` to check the selected binding and capabilities.
 
+## Manual CLI reads
+
+Run a [read-only listener](#optional-http-mcp-mode) with the CLI projection on the server. Register the historical project and grant this device access first. The operator supplies a private route to the listener and the device credential separately. Use a dedicated client account or test home when trying the profile. It applies to the entire `memorix` command in that home.
+
+1. Store just the issued device credential in `~/.memorix/remote.key`. Use an owner-only regular file (0600 on Unix, a private user ACL on Windows). Keep it out of repositories and command lines.
+2. Create `~/.memorix/remote.json` in the client home. The example targets a private local forward. Plain HTTP is restricted to `127.0.0.1` or `[::1]`. HTTPS requires a trusted endpoint. Use exactly the `/mcp` path with no URL credentials, query string or fragment. Redirects are refused.
+
+```json
+{ "enabled": true, "endpoint": "http://127.0.0.1:3211/mcp" }
+```
+
+Run your usual commands. The CLI handles stateless MCP requests and reads structured results directly.
+
+```bash
+memorix search --cwd /path/to/repo --query "release checklist" --json
+memorix memory search --cwd /path/to/repo --query "release" --quality thorough --limit 5 --json
+memorix memory detail --cwd /path/to/repo --ids 1,3 --json
+memorix memory detail --cwd /path/to/repo --topic-key release --json
+memorix context --cwd /path/to/repo "release checklist" --refresh never --brief-json
+```
+
+The CLI selects the Git root using `--cwd` (alias `--project-root`), then `MEMORIX_PROJECT_ROOT`, then the current directory. It sends the normalized origin and read arguments. The server selects the authorized historical ID. In JSON, `project.rootPath` is the local Git root and `project.id` is the server binding. A repository's configuration cannot set the remote endpoint. The existing `server.mcp_url` and sync settings do not opt the CLI into remote reads.
+
+| Command | Remote behavior |
+| --- | --- |
+| `search` and `memory search` | Return `project`, `entries` and `retrieval`. The CLI defaults to 10 results and accepts 1–50, with up to 512 query characters. Only active observations are eligible. |
+| `memory detail` | Return `project` and `documents`. Numeric IDs, `obs:ID`, same-project `obs:ID@PROJECT` and exact topic keys are supported. Batches use at most 20 unique IDs per call. A missing single observation fails. Batches omit unavailable IDs. Mini-skills and cross-project references are unsupported. |
+| `context` | Produce a text brief, `--brief-json` or detailed `--json` from up to three eligible matches. With no task, use recent visible observations. The JSON retains the supplied task and reports whether its search query used only the first 512 characters. `--refresh auto` and `never` perform no scan. Code, session history and workflow selection are unavailable. `--agent` records the intended target only. |
+
+The CLI requests `view: "cli"` on the existing search and detail tools. The default MCP response stays compact. The CLI view adds sanitized facts and concepts, observation metadata, matching fields and a retrieval receipt. File lists, attachment URLs, embeddings and agent allowlists are excluded. Search is lexical. `fast` uses title and narrative. The default `balanced` also searches facts and concepts. `thorough` adds FTS token prefixes or bounded literal alternatives for CJK and unindexed input. No profile invokes embedding, rewrite or reranking providers. The receipt reports the selected quality and actual mode. Candidate counts cover inspected eligible hits through the first extra result.
+
+An authorized search without matches succeeds with empty entries. A failed connection, revoked access, invalid binding or malformed response returns a nonzero exit code with a diagnostic on stderr. JSON reads produce no successful payload on failure. No local memory lookup or write is attempted. Unsupported commands, including writes, refresh-always, fallback budgets and session actions, also fail while selected. Use a compatible server before enabling this profile.
+
+To explicitly return to local mode, replace the JSON with `{ "enabled": false }`. A missing profile also retains the local default. A broken selected profile fails closed. Keep any server process under a separate home with no client profile. Choosing the profile does not copy or migrate memories.
+
 ## Request contract
 
 Send `POST /v1/remote/read` with `Content-Type: application/json` and one `Authorization: Bearer` header carrying the issued credential. Content encoding is unsupported. The UTF-8 JSON body is limited to 8192 bytes. Extra fields are rejected. `origin` is a nonempty Git origin of at most 1024 characters. Send one JSON object per request.

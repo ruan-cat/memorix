@@ -168,6 +168,8 @@ models, memory behavior, or server defaults.
 
 ## Configuration Lanes
 
+The experimental [remote CLI profile](REMOTE_READER.md#manual-cli-reads) is selected only by the user's `~/.memorix/remote.json`. It is independent of the TOML lanes below. Keep the separate device key private. A project file cannot select this endpoint.
+
 ### `[agent]`
 
 Used by memcode's interactive coding agent.
