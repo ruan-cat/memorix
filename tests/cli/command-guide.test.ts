@@ -22,6 +22,15 @@ describe('CLI command guide', () => {
     }
   });
 
+  it('explains remote recovery and the effect of retiring a project observation', () => {
+    const guide = renderCliGuide('memory');
+    expect(guide).toContain('memorix memory operation --operation-id <id> --json (remote writes only)');
+    expect(guide).toContain('memorix memory archive --ids 42,43 [--dry-run] (remote writes only)');
+    expect(guide).toContain('--expected-revision <n>');
+    expect(guide).toContain('same request with the same ID');
+    expect(guide).toContain('clear prior topic snapshots');
+  });
+
   it('shows how to scope both a continuity check and its close', () => {
     const guide = renderCliGuide('continuity');
     expect(guide).toMatch(/continuity record .*--verification-id smoke --conditions node24-linux/);
