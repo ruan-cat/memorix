@@ -43,7 +43,9 @@ const server = createServer(createRemoteReadHandler({ dataDir, accessDir }));
 // Attach server to the host's protected transport.
 ```
 
-Mount the memory directory and the grant registry read-only in the serving process. Ensure the operator and reader see the same live registry. Keep the registry separate from memory data, with private directory permissions. Use a consistent snapshot or make the [SQLite WAL sidecars](https://sqlite.org/wal.html#read_only_databases) available alongside the database. Opening a WAL database on a writable filesystem may create sidecars even with a read-only connection.
+Mount the memory directory and the grant registry read-only in the serving process. Ensure the operator and reader see the same live registry. Keep the registry separate from memory data, with private directory permissions.
+
+The operator can serve a consistent standalone SQLite backup in rollback journal mode, or expose the live WAL directory through a read-only mount. Opening a WAL database on a writable filesystem can create [SQLite sidecars](https://www.sqlite.org/wal.html#read_only_databases) even with a read-only connection. The reader checks the [file header](https://www.sqlite.org/fileformat2.html#file_format_version_numbers) before opening it. WAL mode requires readable `-wal` and `-shm` files and denies write access by the reader to the directory and shared index. If these checks fail, the reader returns `unavailable`. Never copy just the main file from a live WAL database. Only the operator prepares snapshots, and the serving process never changes journal mode.
 
 ## Request contract
 
@@ -60,7 +62,7 @@ Search `query` is nonempty after trimming, at most 512 characters and cannot con
 
 Success is HTTP 200 with `ok: true`, `binding` and `data`. The binding identifies the project, read-only mode and capabilities. Bind returns null data. Get returns an observation or null. Search and history return arrays. Observations contain `id`, `revision`, `title` and `narrative`. Search also returns `retrieval` with `mode` and `resultCount`. Responses use `Cache-Control: no-store`.
 
-A failure contains only `ok: false` and `code`. HTTP 400 signals `invalid_request`, 403 signals `denied` and 503 signals `unavailable`. After a denial, ask the operator to check the device grant and the origin mapping. Do not switch to another project or search globally.
+A failure contains only `ok: false` and `code`. HTTP 400 signals `invalid_request`, 403 signals `denied` and 503 signals `unavailable`. After a denial, ask the operator to check the device grant and the origin mapping. For 503, check directory permissions, WAL readiness and the observation and revision schemas. Do not switch to another project or search globally.
 
 ## Read scope
 
