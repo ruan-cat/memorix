@@ -479,6 +479,18 @@ describe('MaintenanceJobWorker', () => {
     expect(store.claimNext({ workerId: 'third', now })).toBeUndefined();
   });
 
+  it('does not take a lease once another session exhausted the shared budget', async () => {
+    const store = new MaintenanceJobStore(dataDir);
+    const job = store.enqueue({ projectId: 'project-a', kind: 'vector-backfill' });
+    const budget = { remaining: 1 };
+    const worker = new MaintenanceJobWorker(store, async () => {
+      throw new Error('exhausted worker should not execute');
+    }, { kinds: ['vector-backfill'], canClaim: () => budget.remaining > 0 });
+    budget.remaining = 0;
+    expect(await worker.runOnce()).toEqual({ state: 'idle' });
+    expect(store.get(job.id)).toMatchObject({ status: 'pending', attempts: 0 });
+  });
+
   it('claims ready work immediately when the worker starts', async () => {
     const store = new MaintenanceJobStore(dataDir);
     const job = store.enqueue({

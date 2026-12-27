@@ -123,6 +123,52 @@ describe('createProjectMaintenanceHandler', () => {
     });
   });
 
+  it('reserves a shared vector budget before concurrent handlers can spend it', async () => {
+    const vectorBudget = { remaining: 3 };
+    const handler = () => createProjectMaintenanceHandler('project-a', 'C:/memorix-data', undefined, { vectorBudget });
+    getVectorStatus.mockReturnValue({ missing: 100 });
+    backfillVectorEmbeddings.mockImplementation(async ({ limit }) => ({ attempted: limit, succeeded: limit, failed: 0 }));
+    // Get each handler past its lazy imports, then release all three at the
+    // same decision point with the same still-unspent listener budget.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    waitForMissingVectorDetection.mockReturnValue(gate);
+    const pending = [];
+    for (let i = 1; i <= 3; i++) {
+      pending.push(handler()(makeJob({ id: 'job-' + i })));
+      await vi.waitFor(() => expect(waitForMissingVectorDetection).toHaveBeenCalledTimes(i));
+    }
+    expect(vectorBudget.remaining).toBe(3);
+    release();
+    await Promise.all(pending);
+    expect(backfillVectorEmbeddings.mock.calls.map(([args]) => args.limit)).toEqual([2, 1]);
+    expect(vectorBudget.remaining).toBe(0);
+  });
+
+  it('returns an unused reservation when another session owns the running backfill', async () => {
+    const vectorBudget = { remaining: 1 };
+    const handler = createProjectMaintenanceHandler('project-a', 'C:/memorix-data', undefined, { vectorBudget });
+    getVectorStatus.mockReturnValue({ missing: 5 });
+    backfillVectorEmbeddings.mockResolvedValueOnce({ attempted: 0, succeeded: 0, failed: 0 });
+    backfillVectorEmbeddings.mockResolvedValueOnce({ attempted: 1, succeeded: 1, failed: 0 });
+    await handler(makeJob());
+    expect(vectorBudget.remaining).toBe(1);
+    await handler(makeJob());
+    expect(vectorBudget.remaining).toBe(0);
+    expect(backfillVectorEmbeddings).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not restore a spent budget when the provider fails', async () => {
+    const vectorBudget = { remaining: 1 };
+    const handler = createProjectMaintenanceHandler('project-a', 'C:/memorix-data', undefined, { vectorBudget });
+    getVectorStatus.mockReturnValue({ missing: 5 });
+    backfillVectorEmbeddings.mockResolvedValue({ attempted: 1, succeeded: 0, failed: 1 });
+    expect((await handler(makeJob()))?.action).toBe('reschedule');
+    expect((await handler(makeJob()))?.action).toBe('reschedule');
+    expect(backfillVectorEmbeddings).toHaveBeenCalledTimes(1);
+    expect(vectorBudget.remaining).toBe(0);
+  });
+
   it('waits for deferred missing-vector detection before checking vector status', async () => {
     let markWaitStarted!: () => void;
     const waitStarted = new Promise<void>((resolve) => {

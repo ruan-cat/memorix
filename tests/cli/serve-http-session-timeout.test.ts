@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { Readable } from 'node:stream';
 
-import { _testing, HttpPayloadTooLargeError, parseJsonBody } from '../../src/cli/commands/serve-http.js';
+import { _testing, HttpPayloadTooLargeError, parseJsonBody, parseVectorBackfillLimit } from '../../src/cli/commands/serve-http.js';
+
+describe('HTTP vector backfill limit', () => {
+  it('defaults to zero and accepts only whole document budgets', () => {
+    expect(parseVectorBackfillLimit(undefined)).toBe(0);
+    expect(parseVectorBackfillLimit('0')).toBe(0);
+    expect(parseVectorBackfillLimit('13')).toBe(13);
+    for (const value of ['', '-1', '0.5', '1e2', '5x', 'Infinity', '9007199254740992']) {
+      expect(() => parseVectorBackfillLimit(value)).toThrow(/vector-backfill-limit/);
+    }
+  });
+});
 
 describe('serve-http session timeout configuration', () => {
   it('keeps HTTP request bodies bounded by default and clamps overrides', () => {
