@@ -13,7 +13,7 @@ export async function makeRemoteMcpFixture() {
   try {
     const input = (narrative: string) => ({
       type: 'decision' as const, entityName: 'catalog', topicKey: 'branch',
-      title: 'Birch 青岚书屋', narrative, sourceDetail: 'explicit' as const,
+      title: 'Birch 青岚书屋', narrative, facts: ['AzureFact23 已核对'], sourceDetail: 'explicit' as const,
     });
     const first = await createMemoryClient({
       anchor: createGitMemoryAnchor({ id: 'library/catalog', rootPath: seedDir }), dataDir: seedDir, silent: true,

@@ -1,5 +1,7 @@
 import { z } from 'zod/v4';
-import { readRemoteProject, type RemoteObservation, type RemoteReadConfig, type RemoteReadResponse } from './reader.js';
+import { containsCredential } from '../memory/secret-filter.js';
+import { detailForCli, searchForCli } from './cli-projection.js';
+import { readRemoteProject, withRemotePage, type RemoteObservation, type RemoteReadConfig } from './reader.js';
 
 const id = z.number().int().positive();
 
@@ -16,11 +18,18 @@ export const remoteTools = {
       query: z.string().min(1).max(512),
       limit: z.number().int().min(1).max(50).optional(),
       scope: z.literal('project').optional(),
+      view: z.literal('cli').optional(),
+      quality: z.enum(['fast', 'balanced', 'thorough']).optional(),
+      browse: z.boolean().optional(),
     }),
   },
   memorix_detail: {
     description: 'Read up to 20 observation IDs from the authorized project. Hidden and missing IDs are omitted.',
-    schema: z.strictObject({ ids: z.array(id).min(1).max(20) }),
+    schema: z.strictObject({
+      ids: z.array(id).min(1).max(20).optional(),
+      view: z.literal('cli').optional(),
+      topicKey: z.string().min(1).max(512).optional(),
+    }),
   },
   memorix_history: {
     description: 'Read retained visible topic revisions, including the current revision, oldest first.',
@@ -28,7 +37,7 @@ export const remoteTools = {
   },
 };
 
-function result(value: RemoteReadResponse) {
+function result<T extends { ok: boolean }>(value: T) {
   return {
     content: [{ type: 'text' as const, text: JSON.stringify(value) }],
     structuredContent: { ...value },
@@ -50,6 +59,11 @@ export function callRemoteTool(
       const parsed = remoteTools[name].schema.safeParse(input);
       if (!parsed.success) return invalid();
       const { query, limit } = parsed.data;
+      if (!query.trim() || query.includes('\0')) return invalid();
+      if (parsed.data.view === 'cli') {
+        return result(withRemotePage(config, credential, origin, (db, project) => searchForCli(db, project, parsed.data)));
+      }
+      if (parsed.data.quality !== undefined || parsed.data.browse !== undefined) return invalid();
       return result(read({ action: 'search', query, limit: limit ?? 20 }));
     }
     case 'memorix_history': {
@@ -60,9 +74,17 @@ export function callRemoteTool(
     case 'memorix_detail': {
       const parsed = remoteTools[name].schema.safeParse(input);
       if (!parsed.success) return invalid();
+      const { ids, topicKey } = parsed.data;
+      if (parsed.data.view === 'cli') {
+        if (!!ids === !!topicKey || (topicKey && (topicKey.trim() !== topicKey || /[\r\n\0]/.test(topicKey) || containsCredential(topicKey)))) {
+          return invalid();
+        }
+        return result(withRemotePage(config, credential, origin, (db, project) => detailForCli(db, project, parsed.data)));
+      }
+      if (!ids || topicKey !== undefined) return invalid();
       const data: RemoteObservation[] = [];
       let binding;
-      for (const id of new Set(parsed.data.ids)) {
+      for (const id of new Set(ids)) {
         const item = read({ action: 'get', id });
         if (!item.ok) return result(item);
         if (binding && binding.projectId !== item.binding.projectId) return result({ ok: false, code: 'denied' });

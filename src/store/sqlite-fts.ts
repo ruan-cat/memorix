@@ -234,7 +234,7 @@ function isQuoteClose(char: string, closer: string): boolean {
   return (closer === '"' || closer === '”') && (char === '"' || char === '”');
 }
 
-function parseCjkQueryTerms(query: string): string[] {
+export function parseCjkQueryTerms(query: string): string[] {
   const normalized = query.normalize('NFKC');
   const terms: string[] = [];
   let current = '';

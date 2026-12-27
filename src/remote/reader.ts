@@ -58,11 +58,13 @@ interface Page {
   retrieval?: { mode: 'fts' | 'literal'; resultCount: number };
 }
 
-export type RemoteReadResponse =
-  | ({ ok: true; binding: ReturnType<typeof binding> } & Page)
+type AuthorizedPage<T> =
+  | ({ ok: true; binding: ReturnType<typeof binding> } & T)
   | { ok: false; code: 'invalid_request' | 'denied' | 'unavailable' };
 
-function visibleRow(row: Record<string, unknown> | undefined, projectId: string): Observation | undefined {
+export type RemoteReadResponse = AuthorizedPage<Page>;
+
+export function visibleRow(row: Record<string, unknown> | undefined, projectId: string): Observation | undefined {
   if (!row || row.status !== 'active' || row.supersededBy != null) return;
   if (row.visibility != null && row.visibility !== 'project') return;
   if (row.admissionState != null && row.admissionState !== 'qualified') return;
@@ -142,11 +144,19 @@ function readPage(db: DatabaseSync, projectId: string, request: RemoteReadReques
 
 /** Stateless. A successful binding is a receipt, never authority for the next call. */
 export function readRemoteProject(
-  { dataDir, accessDir }: RemoteReadConfig, credential: string, input: unknown,
+  config: RemoteReadConfig, credential: string, input: unknown,
 ): RemoteReadResponse {
   const parsed = requestSchema.safeParse(input);
   if (!parsed.success) return { ok: false, code: 'invalid_request' };
-  const remote = normalizeRemoteOrigin(parsed.data.origin);
+  return withRemotePage(config, credential, parsed.data.origin, (db, projectId) => readPage(db, projectId, parsed.data));
+}
+
+/** Internal to the reader. Both MCP projections share the same read transaction and grant checks. */
+export function withRemotePage<T extends { data: unknown }>(
+  { dataDir, accessDir }: RemoteReadConfig, credential: string, origin: string,
+  read: (db: DatabaseSync, projectId: string) => T,
+): AuthorizedPage<T> {
+  const remote = normalizeRemoteOrigin(origin);
   const denied = { ok: false, code: 'denied' } as const;
   if (!remote) return denied;
   try {
@@ -169,7 +179,7 @@ export function readRemoteProject(
                          validFrom, validUntil, visibility, sharedWithAgentIds, admissionState, valueCategory
                   FROM observations LIMIT 0`);
       if (!db.prepare('SELECT 1 FROM observations WHERE projectId=? LIMIT 1').get(anchor.id)) return denied;
-      const page = readPage(db, anchor.id, parsed.data);
+      const page = read(db, anchor.id);
       if (authorize() !== anchor.id) return denied;
       return { ok: true, binding: binding(anchor.id), ...page };
     } finally {
