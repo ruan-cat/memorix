@@ -13,14 +13,14 @@ import type { AgentTarget } from '../../types.js';
 import { emitError, emitResult, getCliProjectContext } from './operator-shared.js';
 import { CliFallbackBudget } from '../fallback-budget.js';
 
-function coerceRefreshMode(input?: string): AutoContextRefreshMode | undefined {
+export function coerceRefreshMode(input?: string): AutoContextRefreshMode | undefined {
   if (!input?.trim()) return undefined;
   const value = input.trim().toLowerCase();
   if (value === 'always' || value === 'never' || value === 'auto') return value;
   throw new Error('refresh must be one of: auto, always, never');
 }
 
-function coerceAgentTarget(input?: string): AgentTarget | undefined {
+export function coerceAgentTarget(input?: string): AgentTarget | undefined {
   const value = input?.trim().toLowerCase();
   if (!value) return undefined;
   if (WORKFLOW_AGENT_TARGETS.includes(value as AgentTarget)) return value as AgentTarget;

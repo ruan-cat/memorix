@@ -806,12 +806,12 @@ export default defineCommand({
  * re-introduce the flag mid-value (issue #194). Joining array fragments
  * preserves the original text instead of throwing on `.trim()`.
  */
-function getStringArg(named: unknown, positional: string[]): string | undefined {
+export function getStringArg(named: unknown, positional: string[]): string | undefined {
   const value = asStringArg(named) || positional.join(' ').trim();
   return value || undefined;
 }
 
-function getIdArg(args: Record<string, unknown>, positional: string[]): string {
+export function getIdArg(args: Record<string, unknown>, positional: string[]): string {
   return (
     lastStringArg(args.ids) ||
     lastStringArg(args.id) ||

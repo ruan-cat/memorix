@@ -22,6 +22,8 @@ import { installCliPipeErrorGuard } from './pipe-errors.js';
 import { normalizeCliInvocation } from './invocation.js';
 import { printCliGuideForHelp, renderCliGuide } from './command-guide.js';
 import { shouldDefaultToMcp } from './default-mode.js';
+import { readRemoteProfile } from './remote-profile.js';
+import { effectiveHomeDirectory } from '../project/launch-root.js';
 
 installCliPipeErrorGuard();
 
@@ -390,13 +392,28 @@ const main = defineCommand({
   },
 });
 
+async function runConfiguredCli() {
+  const argv = process.argv.slice(2);
+  if (argv[0] === 'help' || argv[0] === '--help' || argv[0] === '-h') return runMain(main);
+  const profile = readRemoteProfile(effectiveHomeDirectory());
+  if (!profile) return runMain(main);
+  // Dispatch before any local project context, fallback budget or write path.
+  const { runRemoteCli } = await import('./remote-commands.js');
+  await runRemoteCli(profile, argv);
+}
+
 try {
   normalizeCliInvocation();
   if (process.argv.length === 3 && process.argv[2] === '--version') {
     // Citty logs the version through consola, which prefixes output in CI.
     process.stdout.write(getCliVersion() + '\n');
   } else if (!printCliGuideForHelp()) {
-    runMain(main);
+    runConfiguredCli().catch(error => {
+      const message = error instanceof Error ? error.message : 'Remote memory command failed.';
+      const json = process.argv.some(arg => ['--json', '--brief-json', '--briefJson'].includes(arg));
+      console.error(json ? JSON.stringify({ error: message }, null, 2) : 'Error: ' + message);
+      process.exitCode = 1;
+    });
   }
 } catch (error) {
   console.error(`Memorix CLI invocation error: ${error instanceof Error ? error.message : String(error)}`);
