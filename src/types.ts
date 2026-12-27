@@ -383,6 +383,8 @@ export interface SearchOptions {
   trackAccess?: boolean;
   /** Opt in to stricter evidence checks before unattended context injection. */
   automaticRecall?: boolean;
+  /** Internal HTTP read path: use durable indices without scheduling document embeddings. */
+  durableRead?: boolean;
   recallRoot?: string;
   /** Internal reader context for agent-facing visibility filtering. */
   reader?: ObservationReader;

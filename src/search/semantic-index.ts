@@ -387,6 +387,24 @@ export async function listSemanticVectorIds(
   return ids;
 }
 
+/** A missing index can be ruled out before resolving the provider's config. */
+export function hasSemanticIndexDirectory(dataDir: string): boolean {
+  return semanticIndexEnabled() && existsSync(indexRoot(dataDir));
+}
+
+/** Only pay for a query embedding when this profile and scope can be searched. */
+export async function hasSemanticVectors(
+  dataDir: string,
+  profile: SemanticIndexProfile,
+  projectId?: string | string[],
+): Promise<boolean> {
+  if (!hasSemanticIndexDirectory(dataDir)) return false;
+  const state = await getState(dataDir, profile);
+  if (!state?.table) return false;
+  const rows = await state.table.countRows(projectPredicate(projectId) ?? undefined);
+  return rows > 0;
+}
+
 /** Read small, operator-safe table statistics without exposing vector data. */
 export async function getSemanticIndexStats(
   dataDir: string,
@@ -510,6 +528,8 @@ export async function searchSemanticVectors(options: {
   dataDir: string;
   profile: SemanticIndexProfile;
   vector: number[];
+  /** Apply the caller's cosine similarity floor before fusing candidates. */
+  minSimilarity?: number;
   projectId?: string | string[];
   status?: string | 'all';
   limit?: number;
@@ -520,6 +540,7 @@ export async function searchSemanticVectors(options: {
   const requestedLimit = Math.max(1, Math.floor(options.limit ?? 20));
   const limit = Math.min(10_000, requestedLimit);
   let query = state.table.vectorSearch(options.vector);
+  if (options.minSimilarity !== undefined) query = query.distanceType('cosine');
   const projectWhere = projectPredicate(options.projectId);
   if (projectWhere) query = query.where(projectWhere);
   // Status and visibility are intentionally checked against SQLite after the
@@ -539,7 +560,8 @@ export async function searchSemanticVectors(options: {
       ...(row.visibility ? { visibility: String(row.visibility) } : {}),
       distance: Number(row._distance ?? Number.POSITIVE_INFINITY),
     }))
-    .filter((row: SemanticVectorHit) => Number.isFinite(row.distance));
+    .filter((row: SemanticVectorHit) => Number.isFinite(row.distance) &&
+      (options.minSimilarity === undefined || 1 - row.distance >= options.minSimilarity));
 }
 
 /** Close native connections and release this process's derived-index cache. */

@@ -95,7 +95,7 @@ export async function compactSearch(options: SearchOptions, surface: RetrievalSu
   receipt: CompactSearchReceipt;
 }> {
   const startedAt = Date.now();
-  await ensureFreshIndex({ loadCorpus: false });
+  if (!options.durableRead) await ensureFreshIndex({ loadCorpus: false });
   const searchOptions = { ...options, query: normalizeMemoryBrowseQuery(options.query) };
   const execution = await retrievalFacade.search(searchOptions);
   const entries = execution.entries.map((entry) =>

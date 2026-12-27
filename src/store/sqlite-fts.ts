@@ -525,6 +525,7 @@ export function rebuildObservationLexicalIndex(db: any): boolean {
 
 export interface SqliteLexicalSearchOptions {
   query: string;
+  prefix?: boolean;
   projectId?: string | string[];
   status?: string | 'all';
   type?: string;
@@ -658,7 +659,10 @@ export function searchObservationLexically(db: any, options: SqliteLexicalSearch
   if (containsCjk(options.query) && isCjkLexicalIndexEnabled(db)) {
     return searchObservationLexicallyCjk(db, options);
   }
-  const match = buildFtsQuery(options.query);
+  // HTTP uses SQLite even for small stores. Preserve a single ASCII word's
+  // prefix match without admitting user-supplied FTS operators.
+  const term = buildFtsQuery(options.query);
+  const match = term && options.prefix && /^[a-z0-9]+$/i.test(options.query.trim()) ? term + '*' : term;
   if (!match) return [];
 
   const scope = buildScopedObservationFilters(options);

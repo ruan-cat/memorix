@@ -17,6 +17,7 @@ import { insert, remove } from '@orama/orama';
 // ── Mini-skill index state ──────────────────────────────────────
 
 let lastMiniSkillGeneration = -1;
+let lastMiniSkillStore: ReturnType<typeof getMiniSkillStore> | undefined;
 
 /**
  * Check if mini-skills have changed since our last index sync.
@@ -24,7 +25,7 @@ let lastMiniSkillGeneration = -1;
  *
  * Returns true if the index was refreshed.
  */
-export async function ensureFreshMiniSkills(): Promise<boolean> {
+export async function ensureFreshMiniSkills(options: { durableRead?: boolean } = {}): Promise<boolean> {
   // Skip silently when the store has not been initialized yet —
   // observation-only paths never call initMiniSkillStore().
   if (!isMiniSkillStoreInitialized()) return false;
@@ -34,12 +35,14 @@ export async function ensureFreshMiniSkills(): Promise<boolean> {
     const wasStale = await store.ensureFresh();
     const currentGen = store.getGeneration();
 
-    if (wasStale || currentGen !== lastMiniSkillGeneration) {
-      await reindexMiniSkills();
+    if (wasStale || currentGen !== lastMiniSkillGeneration || store !== lastMiniSkillStore) {
+      await reindexMiniSkills(options);
       lastMiniSkillGeneration = currentGen;
+      lastMiniSkillStore = store;
       return true;
     }
   } catch (err) {
+    if (options.durableRead) lastMiniSkillStore = undefined;
     // Best-effort — don't crash the read path, but log for diagnostics
     console.warn(`[memorix] ensureFreshMiniSkills failed: ${err instanceof Error ? err.message : err}`);
   }
@@ -49,15 +52,22 @@ export async function ensureFreshMiniSkills(): Promise<boolean> {
 // Deterministic tracking of indexed mini-skill doc IDs — avoids empty-term search
 const indexedSkillDocIds = new Set<string>();
 
+export function hasIndexedMiniSkills(): boolean {
+  return indexedSkillDocIds.size > 0 && isMiniSkillStoreInitialized() && getMiniSkillStore() === lastMiniSkillStore;
+}
+
 /**
  * Reindex all mini-skills into the Orama database.
  * Uses deterministic doc ID tracking instead of empty-term search to ensure
  * all stale documents are removed reliably.
  */
-export async function reindexMiniSkills(): Promise<number> {
+export async function reindexMiniSkills(options: { durableRead?: boolean } = {}): Promise<number> {
+  const skills = await getMiniSkillStore().loadAll();
+  if (!skills.length && !indexedSkillDocIds.size) return 0;
+
   // Lazy import to avoid circular dependency
   const { getDb } = await import('../store/orama-store.js');
-  const database = await getDb();
+  const database = await getDb(options.durableRead ? { allowNetworkProbe: false, useConfiguredDimensions: true } : {});
 
   // Remove previously tracked mini-skill documents by their known IDs
   for (const docId of indexedSkillDocIds) {
@@ -65,9 +75,6 @@ export async function reindexMiniSkills(): Promise<number> {
   }
   indexedSkillDocIds.clear();
 
-  // Load and index all current mini-skills
-  const store = getMiniSkillStore();
-  const skills = await store.loadAll();
   let indexed = 0;
 
   for (const skill of skills) {
@@ -121,5 +128,6 @@ export async function withFreshIndex<T>(
  */
 export function resetMiniSkillFreshness(): void {
   lastMiniSkillGeneration = -1;
+  lastMiniSkillStore = undefined;
   indexedSkillDocIds.clear();
 }

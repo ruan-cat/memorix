@@ -27,7 +27,7 @@ import { detectQueryIntent, applyIntentBoost } from '../search/intent-detector.j
 import { maybeExpandSearchQuery } from '../search/query-expansion.js';
 import { parseRerankTimeoutMs, shouldAttemptHttpRerank, shouldAttemptLlmRerank } from '../rerank/policy.js';
 import { withTimeout, withTimeoutSignal } from '../timeout.js';
-import { getObservationStore } from './obs-store.js';
+import { getObservationStore, getObservationStoreDataDir } from './obs-store.js';
 import { getResolvedConfig } from '../config/resolved-config.js';
 import { isCjkHeavyQuery } from '../config/retrieval-strategy.js';
 import { comparisonOperands, labelMatchReasons, promoteComplementaryNeighbors, promoteOverlappingNeighbors, queryOverlapTokens } from '../search/match-reasons.js';
@@ -47,6 +47,8 @@ import {
 } from '../core/retrieval-policy.js';
 import {
   createSemanticIndexProfile,
+  hasSemanticIndexDirectory,
+  hasSemanticVectors,
   searchSemanticVectors,
   listSemanticVectorKeys,
   isSemanticIndexAvailable,
@@ -72,6 +74,7 @@ let indexEmbeddingProvider: EmbeddingProvider | null = null;
 let deferredCachedVectorHydration: Promise<void> | null = null;
 const observationAccessStats = new Map<number, { accessCount: number; lastAccessedAt: string }>();
 const NON_CJK_HYBRID_SIMILARITY = 0.45;
+const CJK_HYBRID_SIMILARITY = 0.3;
 const CJK_CHARACTER = /[\p{Unified_Ideograph}\u3040-\u30ff\uac00-\ud7af]/u;
 const CJK_RUN = new RegExp(`${CJK_CHARACTER.source}+`, 'gu');
 
@@ -352,6 +355,7 @@ async function searchPersistentLexically(
     for (;;) {
       const rows = await store.searchLexical({
         query: options.query ?? '',
+        ...(options.durableRead ? { prefix: true } : {}),
         projectId: projectIds ?? options.projectId,
         status: options.status === 'all' ? 'all' : (options.status ?? 'active'),
         type: options.type,
@@ -507,11 +511,18 @@ async function searchPersistentBrowse(
   }
 }
 
-/**
- * Fuse the persistent lexical candidate list with the local LanceDB semantic
- * candidate list. The vector index is a derived accelerator; authoritative
- * observation rows still come from SQLite before visibility is applied.
- */
+// The HTTP store is already bound, even when there is no project or Orama
+// runtime. Other callers retain their existing observation-runtime scope.
+async function semanticReadContext(options: SearchOptions) {
+  if (options.durableRead) {
+    return {
+      dataDir: getObservationStoreDataDir(),
+      minSimilarity: isCjkHeavyQuery(options.query) ? CJK_HYBRID_SIMILARITY : NON_CJK_HYBRID_SIMILARITY,
+    };
+  }
+  return { dataDir: (await import('../memory/observations.js')).getObservationDataDir(), minSimilarity: undefined };
+}
+
 async function searchLanceInVectorOrder(
   options: SearchOptions,
   projectIds: string[] | null,
@@ -520,13 +531,13 @@ async function searchLanceInVectorOrder(
   provider: EmbeddingProvider,
 ): Promise<SearchResultLike | null> {
   try {
-    const { getObservationDataDir } = await import('../memory/observations.js');
-    const dataDir = getObservationDataDir();
+    const { dataDir, minSimilarity } = await semanticReadContext(options);
     if (!dataDir) return null;
     const vectorHits = await searchSemanticVectors({
       dataDir,
       profile: createSemanticIndexProfile(provider),
       vector: queryVector,
+      minSimilarity,
       projectId: projectIds ?? options.projectId,
       status: 'all',
       limit: Math.min(10_000, Math.max(limit, 1) * 4),
@@ -547,6 +558,7 @@ async function searchLanceInVectorOrder(
       if (options.status !== 'all' && (observation.status ?? 'active') !== (options.status ?? 'active')) continue;
       if (options.type && observation.type !== options.type) continue;
       if (options.source && observation.source !== options.source) continue;
+      if (!canReadObservation(observation, options.reader, projectIds ?? undefined)) continue;
       const document = observationToSearchDocument(observation);
       hits.push({
         id: document.id,
@@ -570,8 +582,7 @@ async function searchPersistentSemantically(
   provider: EmbeddingProvider,
 ): Promise<SearchResultLike | null> {
   try {
-    const { getObservationDataDir } = await import('../memory/observations.js');
-    const dataDir = getObservationDataDir();
+    const { dataDir, minSimilarity } = await semanticReadContext(options);
     if (!dataDir) return null;
 
     const profile = createSemanticIndexProfile(provider);
@@ -579,6 +590,7 @@ async function searchPersistentSemantically(
       dataDir,
       profile,
       vector: queryVector,
+      minSimilarity,
       projectId: projectIds ?? options.projectId,
       status: 'all',
       limit: Math.min(10_000, limit * (options.reader ? 8 : 2)),
@@ -616,10 +628,13 @@ async function searchPersistentSemantically(
       if (options.status !== 'all' && (observation.status ?? 'active') !== (options.status ?? 'active')) return null;
       if (options.type && observation.type !== options.type) return null;
       if (options.source && observation.source !== options.source) return null;
+      if (!canReadObservation(observation, options.reader, projectIds ?? undefined)) return null;
       addObservation(observation);
       vectorDocumentKeys.set(semanticVectorKey(hit.projectId, hit.observationId), makeEntryKey(observation.projectId, observation.id));
       return observation;
     }));
+
+    if (options.durableRead && !vectorDocumentKeys.size) return null;
 
     // Reciprocal Rank Fusion keeps lexical identifier matches and semantic
     // paraphrases comparable without pretending their raw score scales match.
@@ -832,17 +847,19 @@ function stripVectorSearchParams(params: Record<string, unknown>): Record<string
   return rest;
 }
 
+type IndexProviderOptions = { allowNetworkProbe?: boolean; useConfiguredDimensions?: boolean };
+
 /**
  * Initialize or return the Orama database instance.
  * Schema conditionally includes vector field based on embedding provider.
  * Graceful degradation: no provider → fulltext only, provider → hybrid.
  */
 async function initializeDb(
-  options: { allowNetworkProbe?: boolean },
+  options: IndexProviderOptions,
   generation: number,
 ): Promise<AnyOrama> {
   // Check if embedding provider is available.
-  const provider = await getEmbeddingProvider({ allowNetworkProbe: options.allowNetworkProbe });
+  const provider = await getEmbeddingProvider(options);
   const nextEmbeddingEnabled = provider !== null;
   const nextEmbeddingDimensions = provider?.dimensions ?? null;
 
@@ -903,7 +920,7 @@ async function initializeDb(
   return nextDb;
 }
 
-export async function getDb(options: { allowNetworkProbe?: boolean } = {}): Promise<AnyOrama> {
+export async function getDb(options: IndexProviderOptions = {}): Promise<AnyOrama> {
   if (db) return db;
   if (dbInitPromise) return dbInitPromise;
 
@@ -1321,8 +1338,8 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   const mark = (label: string) => { if (perf) { const now = performance.now(); process.stderr.write(`  [search-perf] ${label}: ${(now - t0).toFixed(0)}ms\n`); } };
   const modeKey = options.projectId ?? SEARCH_MODE_DEFAULT_KEY;
   const quality = options.quality ?? 'balanced';
-  const database = await getDb();
-  let requestMode = quality === 'fast' ? 'fulltext (fast profile)' : embeddingEnabled ? 'hybrid' : 'fulltext';
+  const database = options.durableRead ? null : await getDb();
+  let requestMode = quality === 'fast' ? 'fulltext (fast profile)' : !options.durableRead && embeddingEnabled ? 'hybrid' : 'fulltext';
   const setMode = (mode: string) => {
     requestMode = mode;
     rememberSearchMode(modeKey, mode);
@@ -1447,13 +1464,23 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   let embeddingUnavailable = false;
   let fallbackUsed = false;
   let fallbackReason: string | undefined;
-  if (quality !== 'fast' && embeddingEnabled && hasQuery && tier !== 'fast') {
+  const allowEmbedding = options.durableRead ? !embeddingRuntime.isEmbeddingExplicitlyDisabled() : embeddingEnabled;
+  if (quality !== 'fast' && allowEmbedding && hasQuery && tier !== 'fast') {
     try {
-      const provider = await getEmbeddingProvider();
+      const missingIndex = options.durableRead && !hasSemanticIndexDirectory(getObservationStoreDataDir());
+      const provider = missingIndex ? null : await getEmbeddingProvider(
+        options.durableRead ? { allowNetworkProbe: false, useConfiguredDimensions: true } : undefined,
+      );
       if (provider) {
         embeddingProviderForSearch = provider;
-        const activeVectorDimensions = getVectorDimensions();
-        if (activeVectorDimensions !== null && provider.dimensions !== activeVectorDimensions) {
+        const activeVectorDimensions = options.durableRead ? null : getVectorDimensions();
+        if (options.durableRead && !await hasSemanticVectors(
+          getObservationStoreDataDir(), createSemanticIndexProfile(provider), projectIds ?? options.projectId,
+        )) {
+          embeddingUnavailable = true;
+          fallbackUsed = true;
+          fallbackReason = 'no compatible persistent vectors; lexical search used';
+        } else if (activeVectorDimensions !== null && provider.dimensions !== activeVectorDimensions) {
           embeddingUnavailable = true;
           fallbackUsed = true;
           fallbackReason = 'embedding dimension mismatch; lexical search used';
@@ -1468,12 +1495,13 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
             (signal) => provider.embedInput
               ? provider.embedInput(
                 { modality: 'text', text: expandedEmbeddingQuery! },
-                { intent: 'query', timeoutMs: EMBEDDING_TIMEOUT_MS, retry: false, signal },
+                { intent: 'query', timeoutMs: EMBEDDING_TIMEOUT_MS, retry: false, signal, pinProvider: options.durableRead },
               )
               : provider.embed(expandedEmbeddingQuery!, {
                 timeoutMs: EMBEDDING_TIMEOUT_MS,
                 retry: false,
                 signal,
+                pinProvider: options.durableRead,
               }),
             EMBEDDING_TIMEOUT_MS,
             'Embedding',
@@ -1493,7 +1521,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
             },
             // English paraphrase queries were getting clipped just below 0.5
             // even when vector-only search could already find the right memory.
-            similarity: isCJKHeavy ? 0.3 : NON_CJK_HYBRID_SIMILARITY,
+            similarity: isCJKHeavy ? CJK_HYBRID_SIMILARITY : NON_CJK_HYBRID_SIMILARITY,
             hybridWeights: isCJKHeavy
               ? { text: 0.2, vector: 0.8 }  // CJK: trust vector over BM25
               : { text: 0.6, vector: 0.4 },
@@ -1502,7 +1530,9 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
       } else {
         embeddingUnavailable = true;
         fallbackUsed = true;
-        fallbackReason = 'embedding provider unavailable; lexical search used';
+        fallbackReason = missingIndex
+          ? 'no compatible persistent vectors; lexical search used'
+          : 'embedding provider unavailable; lexical search used';
       }
     } catch (error) {
       // Fallback to fulltext if embedding fails or times out
@@ -1518,7 +1548,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   let results: SearchResultLike | Awaited<ReturnType<typeof search>>;
   let lanceOrderUsed = false;
   let persistent: SearchResultLike | null = null;
-  if (queryVector && embeddingProviderForSearch?.local === true && quality !== 'fast' && !options.automaticRecall) {
+  if (!options.durableRead && queryVector && embeddingProviderForSearch?.local === true && quality !== 'fast' && !options.automaticRecall) {
     await recoverExplicitCandidateVectors(options, projectIds, embeddingProviderForSearch);
   }
   if (queryVector && embeddingProviderForSearch) {
@@ -1534,7 +1564,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
       }
     }
   }
-  const persistentCorpusEligible = await shouldUsePersistentSearch(projectIds, options.projectId);
+  const persistentCorpusEligible = options.durableRead || await shouldUsePersistentSearch(projectIds, options.projectId);
   // `embeddingEnabled` alone misses the common case: embedding is configured
   // (enabled) but the current provider is unavailable, has incompatible
   // dimensions, or failed at runtime. Without this per-query state, those
@@ -1542,7 +1572,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   // neither the semantic nor lexical persistent path runs — a silent,
   // deterministic empty result despite the FTS5 index having real matches.
   const canUsePersistentLexical = persistentCorpusEligible && Boolean(hasQuery) && !queryVector &&
-    (quality === 'fast' || tier === 'fast' || !embeddingEnabled || embeddingUnavailable);
+    (options.durableRead || quality === 'fast' || tier === 'fast' || !embeddingEnabled || embeddingUnavailable);
   // 10000 only decides whether the whole corpus is hydrated into Orama.
   // A small project still fuses Lance with FTS once a query vector exists.
   const lexicalReady = Boolean(getOptionalObservationStore()?.hasLexicalIndex?.());
@@ -1556,12 +1586,17 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   // shadow index has not been built yet, retain a correct lexical answer
   // instead of returning no memories while background indexing catches up.
   const durableStore = getOptionalObservationStore();
-  if (!persistent && queryVector && durableStore?.hasLexicalIndex?.() && count(database) === 0) {
+  if (!persistent && queryVector && durableStore?.hasLexicalIndex?.() && (!database || count(database) === 0)) {
     persistent = await searchPersistentLexically(options, projectIds, requestLimit);
+    if (persistent) {
+      queryVector = null;
+      fallbackUsed = true;
+      fallbackReason = 'persistent vector search unavailable or empty; lexical search used';
+    }
   }
 
   let persistentBrowseUsed = false;
-  if (!persistent && !hasQuery && (persistentCorpusEligible || count(database) === 0)) {
+  if (!persistent && !hasQuery && (persistentCorpusEligible || !database || count(database) === 0)) {
     persistent = await searchPersistentBrowse(options, projectIds, requestLimit);
     if (persistent) persistentBrowseUsed = true;
   }
@@ -1578,6 +1613,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
       mark(queryVector ? 'persistentHybridSearch' : 'sqliteFtsSearch');
     }
   } else {
+    if (!database) throw new Error('Persistent search unavailable; retry when the index is ready.');
     try {
       results = await search(database, searchParams);
     } catch (error) {
@@ -1593,7 +1629,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   }
 
   // Fallback: if hybrid returned nothing but we have a vector, retry with vector-only
-  if (results.count === 0 && queryVector && embeddingEnabled) {
+  if (database && results.count === 0 && queryVector && embeddingEnabled) {
     try {
       const vectorOnlyParams: Record<string, unknown> = {
         term: '',
@@ -1631,6 +1667,23 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
     });
     const added = exactHits.filter(hit => !existing.has(makeEntryKey(hit.document.projectId, hit.document.observationId)));
     results = { ...results, count: results.count + added.length, hits: [...hits, ...added] } as SearchResultLike;
+  }
+
+  // SQLite FTS covers observations only. Preserve the separate promoted skill
+  // index without loading the observation corpus or invoking a provider.
+  if (options.durableRead && !options.type && (!options.source || options.source === 'agent')) {
+    const { ensureFreshMiniSkills, hasIndexedMiniSkills, resetMiniSkillFreshness } = await import('../memory/freshness.js');
+    if (!db && hasIndexedMiniSkills()) resetMiniSkillFreshness();
+    await ensureFreshMiniSkills({ durableRead: true });
+    if (db && hasIndexedMiniSkills()) {
+      const skills = await search(db, {
+        ...stripVectorSearchParams(searchParams),
+        includeVectors: false,
+        where: { ...filters, documentType: 'mini-skill' },
+      });
+      const hits = [...results.hits, ...skills.hits];
+      results = { ...results, count: hits.length, hits } as typeof results;
+    }
   }
 
   // Status filter: default to 'active' only
@@ -2162,7 +2215,9 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   };
 
   const derivedViews = getSearchDerivedViews();
-  if (fallbackUsed && fallbackReason) {
+  if (options.durableRead && queryVector && persistent) {
+    derivedViews.embedding = { freshness: 'current', rebuildStatus: 'idle' };
+  } else if (fallbackUsed && fallbackReason) {
     derivedViews.embedding = { freshness: 'stale', rebuildStatus: 'failed', failureReason: fallbackReason };
   }
   return { entries, diagnostics, derivedViews, recordAccess };
@@ -2297,12 +2352,8 @@ export async function getTimeline(
 async function recordAccessBatch(hitDocs: { id: string; doc: MemorixDocument }[]): Promise<void> {
   if (hitDocs.length === 0) return;
   const now = new Date().toISOString();
-  let database: AnyOrama | null = null;
-  try {
-    database = await getDb();
-  } catch {
-    // Access tracking remains available even when the derived index cannot initialize.
-  }
+  // Accounting must not initialize an embedding provider after a durable read.
+  const database = db;
 
   for (const { id, doc } of hitDocs) {
     try {

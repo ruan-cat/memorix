@@ -55,6 +55,7 @@ export interface StoreTransaction {
 
 export interface LexicalSearchOptions {
   query: string;
+  prefix?: boolean;
   projectId?: string | string[];
   status?: string | 'all';
   type?: string;
