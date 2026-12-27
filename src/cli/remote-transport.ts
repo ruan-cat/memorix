@@ -43,41 +43,50 @@ function invalid() {
   return new Error('Invalid remote CLI response. Check the read-only MCP endpoint and project binding.');
 }
 
+export class RemoteAccessDenied extends Error {}
+
+/** Send one stateless MCP call without interpreting its JSON envelope. */
+export async function postRemoteMcp(profile: RemoteProfile, remote: string, name: string, input: Record<string, unknown>): Promise<unknown> {
+  const origin = normalizeRemoteOrigin(remote);
+  if (!origin) throw new Error('Remote reads require a supported Git origin.');
+  const response = await fetch(profile.endpoint, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    headers: {
+      accept: 'application/json, text/event-stream', 'content-type': 'application/json',
+      authorization: 'Bearer ' + profile.credential, 'mcp-project-origin': origin,
+      'mcp-protocol-version': version, 'mcp-method': 'tools/call', 'mcp-name': name,
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+      name, arguments: input,
+      _meta: {
+        'io.modelcontextprotocol/protocolVersion': version,
+        'io.modelcontextprotocol/clientInfo': { name: 'memorix-cli', version: getCliVersion() },
+        'io.modelcontextprotocol/clientCapabilities': {},
+      },
+    } }),
+  }).catch(() => { throw new Error('Remote memory service unavailable. Check the connection.'); });
+  if (response.status !== 200) {
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 401 || response.status === 403) {
+      throw new RemoteAccessDenied('Remote access denied. Check the device grant and Git origin.');
+    }
+    throw new Error(`Remote memory service unavailable (HTTP ${response.status}).`);
+  }
+  if (!/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '') ||
+      response.headers.has('mcp-session-id') || response.headers.has('mcp-project-handle')) {
+    await response.body?.cancel().catch(() => {});
+    throw invalid();
+  }
+  return response.json().catch(() => null);
+}
+
 /** One CLI invocation. Stateless MCP checks the grant on every call, including follow-up detail pages. */
 export function createRemoteCliReader(profile: RemoteProfile, remote: string) {
   const origin = normalizeRemoteOrigin(remote);
   if (!origin) throw new Error('Remote reads require a supported Git origin.');
   let projectId: string | undefined;
   async function call(name: string, input: Record<string, unknown>) {
-    const response = await fetch(profile.endpoint, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
-      headers: {
-        accept: 'application/json, text/event-stream', 'content-type': 'application/json',
-        authorization: 'Bearer ' + profile.credential, 'mcp-project-origin': origin!,
-        'mcp-protocol-version': version, 'mcp-method': 'tools/call', 'mcp-name': name,
-      },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
-        name, arguments: { ...input, view: 'cli' },
-        _meta: {
-          'io.modelcontextprotocol/protocolVersion': version,
-          'io.modelcontextprotocol/clientInfo': { name: 'memorix-cli', version: getCliVersion() },
-          'io.modelcontextprotocol/clientCapabilities': {},
-        },
-      } }),
-    }).catch(() => { throw new Error('Remote memory service unavailable. Check the connection.'); });
-    if (response.status !== 200) {
-      await response.body?.cancel().catch(() => {});
-      if (response.status === 401 || response.status === 403) {
-        throw new Error('Remote access denied. Check the device grant and Git origin.');
-      }
-      throw new Error(`Remote memory service unavailable (HTTP ${response.status}).`);
-    }
-    if (!/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '') ||
-        response.headers.has('mcp-session-id') || response.headers.has('mcp-project-handle')) {
-      await response.body?.cancel().catch(() => {});
-      throw invalid();
-    }
-    const parsed = envelope.safeParse(await response.json().catch(() => null));
+    const parsed = envelope.safeParse(await postRemoteMcp(profile, remote, name, { ...input, view: 'cli' }));
     if (!parsed.success) throw invalid();
     const page = parsed.data.result.structuredContent;
     projectId ??= page.binding.projectId;

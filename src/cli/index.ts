@@ -396,6 +396,11 @@ async function runConfiguredCli() {
   const argv = process.argv.slice(2);
   if (argv[0] === 'help' || argv[0] === '--help' || argv[0] === '-h') return runMain(main);
   const profile = readRemoteProfile(effectiveHomeDirectory());
+  if (!profile && argv[0] === 'memory' &&
+      (argv[1] === 'operation' || argv[1] === 'archive' ||
+        argv.some(arg => /^--(?:operation-id|operationId|expected-revision|expectedRevision)(?:=|$)/.test(arg)))) {
+    throw new Error('Remote operation options require an enabled remote profile. No local operation was performed.');
+  }
   if (!profile) return runMain(main);
   // Dispatch before any local project context, fallback budget or write path.
   const { runRemoteCli } = await import('./remote-commands.js');

@@ -22,9 +22,20 @@ export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
   const [command, ...raw] = argv;
   if (!['search', 'memory', 'context'].includes(command) || getCliInvocation().actorId) throw unsupported();
   const definition = command === 'context' ? contextCommand.args : memoryCommand.args;
-  const args = parseArgs(raw, (typeof definition === 'function' ? await definition() : await definition) ?? {});
+  const options = (typeof definition === 'function' ? await definition() : await definition) ?? {};
+  // Citty coerces undeclared numeric-looking flags before its camelCase proxy runs.
+  const string = { type: 'string' as const };
+  const args = parseArgs(raw, command === 'memory' ? {
+    ...options, operationId: string, 'operation-id': string, expectedRevision: string, 'expected-revision': string,
+    'topic-key': string,
+  } : options);
   const positional = args._;
   const action = command === 'memory' ? positional.shift() : command;
+  if (command === 'memory' && action && ['store', 'resolve', 'archive', 'operation'].includes(action)) {
+    if (!profile.write) throw unsupported();
+    const { runRemoteWrite } = await import('./remote-write.js');
+    return runRemoteWrite(profile, action, args, positional);
+  }
   if (!(action === 'search' || (command === 'memory' && action === 'detail') || command === 'context')) throw unsupported();
   if (args.scope && args.scope !== 'project') throw unsupported();
   const { project: local } = resolveCliGitProject();

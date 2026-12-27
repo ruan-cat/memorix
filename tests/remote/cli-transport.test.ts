@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
-import { createRemoteCliReader } from '../../src/cli/remote-transport.js';
+import { createRemoteCliReader, postRemoteMcp } from '../../src/cli/remote-transport.js';
 import { createRemoteMcpHandler } from '../../src/remote/mcp-http.js';
 import { revokeRemoteDevice } from '../../src/remote-reader.js';
 import { makeRemoteMcpFixture } from './mcp-fixture.js';
@@ -21,6 +21,21 @@ async function close(server: Server): Promise<void> {
 }
 
 describe('remote CLI reader transport', () => {
+  it('sends write arguments unchanged with a normalized origin', async () => {
+    const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ result: { ok: true } }));
+    try {
+      const input = { operationId: 'synthetic-op', action: 'store' };
+      const result = await postRemoteMcp({ endpoint: 'https://example.invalid/mcp', credential: 'synthetic' }, 'git@FORGE.example.invalid:team/catalog.git', 'memorix_operation', input);
+      expect(result).toEqual({ result: { ok: true } });
+      const options = mock.mock.calls[0][1]!;
+      expect((options.headers as Record<string, string>)['mcp-project-origin']).toBe('https://forge.example.invalid/team/catalog');
+      const body = JSON.parse(String(options.body));
+      expect(body.params.arguments).toEqual(input);
+      expect(body.params.arguments).not.toHaveProperty('view');
+    } finally {
+      mock.mockRestore();
+    }
+  });
   it('uses the complete origin, preserves search receipts, reads details and rechecks grants', async () => {
     vi.stubEnv('MEMORIX_EMBEDDING', 'off');
     const f = await makeRemoteMcpFixture();
