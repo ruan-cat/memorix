@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { isLoopbackHost } from '../cli/commands/http-mcp-transport.js';
 import { parseTcpPort } from '../cli/port.js';
+import { assertWritableSnapshot } from './database.js';
 import { createRemoteMcpHandler } from './mcp-http.js';
 
 interface RemoteListenerOptions {
@@ -26,6 +27,7 @@ export async function startRemoteMcp({ host, port: rawPort, timeoutMs, maxSessio
     throw new Error('Set MEMORIX_REMOTE_DATA_DIR and MEMORIX_REMOTE_ACCESS_DIR to separate, prepared absolute directories.');
   }
   const port = parseTcpPort(rawPort, 3211);
+  if (allowWrites) assertWritableSnapshot(join(dataDir, 'memorix.db'));
   const remote = createRemoteMcpHandler({ dataDir, accessDir, timeoutMs, maxSessions, ...(allowWrites ? { allowWrites: true } : {}) });
   const http = createServer(remote.handle);
   try {

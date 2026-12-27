@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import serveHttp from '../../src/cli/commands/serve-http.js';
 import { startRemoteMcp } from '../../src/remote/mcp-listener.js';
@@ -82,7 +83,12 @@ it.each([
     const access = join(root, 'access');
     mkdirSync(data);
     mkdirSync(access);
-    writeFileSync(join(data, 'memorix.db'), '');
+    const db = new DatabaseSync(join(data, 'memorix.db'));
+    try {
+      db.exec('CREATE TABLE observations(id INTEGER PRIMARY KEY, projectId TEXT, revisionCount INTEGER)');
+    } finally {
+      db.close();
+    }
     writeFileSync(join(access, 'remote-access.sqlite'), '');
     vi.stubEnv('MEMORIX_REMOTE_DATA_DIR', data);
     vi.stubEnv('MEMORIX_REMOTE_ACCESS_DIR', access);
