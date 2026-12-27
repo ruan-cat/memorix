@@ -11,7 +11,7 @@ import { syncEligibility } from '../sync/policy.js';
 import type { Observation } from '../types.js';
 import { authorizeRemoteRead } from './access.js';
 import { acceptsRemoteAliasState } from './aliases.js';
-import { DatabaseSync } from './database.js';
+import { openReadOnly, type DatabaseSync } from './database.js';
 import { normalizeRemoteOrigin } from './origin.js';
 
 export interface RemoteReadConfig {
@@ -159,9 +159,15 @@ export function readRemoteProject(
     if (!id) return denied;
     const anchor = createGitMemoryAnchor({ id, rootPath: dataDir });
     // Avoid getDatabase and createMemoryClient: both can initialize persistent state.
-    const db = new DatabaseSync(join(dataDir, 'memorix.db'), { readOnly: true });
+    const db = openReadOnly(join(dataDir, 'memorix.db'));
     try {
       db.exec('PRAGMA query_only=ON; BEGIN');
+      // Preparing both projections checks the schema before promising capabilities.
+      db.prepare(`SELECT observation_id, project_id, revision, revision_at, snapshot_json
+                  FROM observation_revisions LIMIT 0`);
+      db.prepare(`SELECT id, title, narrative, entityName, topicKey, revisionCount, status, supersededBy,
+                         validFrom, validUntil, visibility, sharedWithAgentIds, admissionState, valueCategory
+                  FROM observations LIMIT 0`);
       if (!db.prepare('SELECT 1 FROM observations WHERE projectId=? LIMIT 1').get(anchor.id)) return denied;
       const page = readPage(db, anchor.id, parsed.data);
       if (authorize() !== anchor.id) return denied;

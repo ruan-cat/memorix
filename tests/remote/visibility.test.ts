@@ -5,16 +5,17 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createGitMemoryAnchor, createMemoryClient } from '../../src/sdk.js';
 import { readRemoteProject, registerRemoteProject, grantRemoteDevice } from '../../src/remote-reader.js';
+import { prepareReaderSnapshot } from './snapshot.js';
 
 it('filters private current records and inaccessible historical snapshots', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mx-visibility-'));
-  const dataDir = join(root, 'data');
+  const seedDir = join(root, 'seed');
   const accessDir = join(root, 'access');
   const origin = 'https://forge.invalid/team/catalog';
   vi.stubEnv('MEMORIX_EMBEDDING', 'off');
   let db: DatabaseSync | undefined;
   try {
-    const client = await createMemoryClient({ anchor: createGitMemoryAnchor({ id: 'archive/catalog', rootPath: dataDir }), dataDir, silent: true });
+    const client = await createMemoryClient({ anchor: createGitMemoryAnchor({ id: 'archive/catalog', rootPath: seedDir }), dataDir: seedDir, silent: true });
     let id: number;
     let otherId: number;
     try {
@@ -28,6 +29,7 @@ it('filters private current records and inaccessible historical snapshots', asyn
     } finally {
       await client.close();
     }
+    const dataDir = await prepareReaderSnapshot(seedDir);
     registerRemoteProject(accessDir, { accountId: 'alice', origin, projectId: 'archive/catalog' });
     const credential = grantRemoteDevice(accessDir, { accountId: 'alice', deviceId: 'laptop', origins: [origin] });
     const read = (body: unknown) => readRemoteProject({ dataDir, accessDir }, credential, body);

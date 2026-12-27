@@ -5,22 +5,23 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createGitMemoryAnchor, createMemoryClient } from '../../src/sdk.js';
 import { createRemoteReadHandler, registerRemoteProject, grantRemoteDevice, revokeRemoteDevice } from '../../src/remote-reader.js';
+import { prepareReaderSnapshot } from './snapshot.js';
 
 describe('remote read HTTP contract', () => {
   it('rechecks grants on a reused connection and rejects invalid requests', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mx-http-'));
-    const dataDir = join(root, 'data');
+    const seedDir = join(root, 'seed');
     const accessDir = join(root, 'access');
     const agent = new Agent({ keepAlive: true, maxSockets: 1 });
     const origin = 'https://forge.invalid/team/catalog';
     const device = { accountId: 'alice', deviceId: 'laptop' };
     let server: ReturnType<typeof createServer> | undefined;
     try {
-      mkdirSync(dataDir);
+      mkdirSync(seedDir);
       mkdirSync(accessDir);
       vi.stubEnv('MEMORIX_EMBEDDING', 'off');
       const client = await createMemoryClient({
-        anchor: createGitMemoryAnchor({ id: 'archive/catalog', rootPath: dataDir }), dataDir, silent: true,
+        anchor: createGitMemoryAnchor({ id: 'archive/catalog', rootPath: seedDir }), dataDir: seedDir, silent: true,
       });
       let id: number;
       try {
@@ -28,6 +29,7 @@ describe('remote read HTTP contract', () => {
       } finally {
         await client.close();
       }
+      const dataDir = await prepareReaderSnapshot(seedDir);
       registerRemoteProject(accessDir, { accountId: 'alice', origin, projectId: 'archive/catalog' });
       const credential = grantRemoteDevice(accessDir, { ...device, origins: [origin] });
       server = createServer(createRemoteReadHandler({ dataDir, accessDir }));

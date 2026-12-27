@@ -4,17 +4,18 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createGitMemoryAnchor, createMemoryClient, type MemoryClient } from '../../src/sdk.js';
 import { readRemoteProject, registerRemoteProject, grantRemoteDevice } from '../../src/remote-reader.js';
+import { prepareReaderSnapshot } from './snapshot.js';
 
 it('reads only the registered Git project and denies ambiguous aliases', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mx-reader-'));
-  const dataDir = join(root, 'data');
+  const seedDir = join(root, 'seed');
   const accessDir = join(root, 'access');
   const origin = 'https://forge.invalid/team/catalog';
   const clients: MemoryClient[] = [];
   vi.stubEnv('MEMORIX_EMBEDDING', 'off');
   try {
     const open = async (id: string) => {
-      const client = await createMemoryClient({ anchor: createGitMemoryAnchor({ id, rootPath: dataDir }), dataDir, silent: true });
+      const client = await createMemoryClient({ anchor: createGitMemoryAnchor({ id, rootPath: seedDir }), dataDir: seedDir, silent: true });
       clients.push(client);
       return client;
     };
@@ -30,6 +31,7 @@ it('reads only the registered Git project and denies ambiguous aliases', async (
     const otherId = (await other.store(input('external branch'))).observation.id;
     await other.close();
 
+    const dataDir = await prepareReaderSnapshot(seedDir);
     registerRemoteProject(accessDir, { accountId: 'alice', origin, projectId: 'archive/catalog' });
     const credential = grantRemoteDevice(accessDir, { accountId: 'alice', deviceId: 'laptop', origins: [origin] });
     const read = (body: unknown) => readRemoteProject({ dataDir, accessDir }, credential, body);

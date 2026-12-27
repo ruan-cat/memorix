@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { DatabaseSync } from './database.js';
+import { DatabaseSync, openReadOnly } from './database.js';
 import { normalizeRemoteOrigin, validRepositoryPath } from './origin.js';
 
 interface Device { accountId: string; deviceId: string }
@@ -108,7 +108,7 @@ export function revokeRemoteDevice(directory: string, device: Device): boolean {
 export function authorizeRemoteRead(directory: string, credential: string, remote: string): string | null {
   const origin = normalizeRemoteOrigin(remote);
   if (!origin || typeof credential !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(credential)) return null;
-  const db = new DatabaseSync(registryPath(directory), { readOnly: true });
+  const db = openReadOnly(registryPath(directory));
   try {
     const row = db.prepare(`
       SELECT p.project_id FROM devices d
