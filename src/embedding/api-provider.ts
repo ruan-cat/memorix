@@ -953,10 +953,12 @@ class EmbeddingAPIError extends Error {
 
 export interface APIEmbeddingProviderCreateOptions {
   /**
-   * When false, only previously persisted dimension metadata may initialize
-   * the provider. This keeps startup/cache hydration off the remote API path.
+   * When false, require local dimension metadata (or explicit dimensions
+   * when requested). Do not probe the remote API.
    */
   allowNetworkProbe?: boolean;
+  /** A read can match an explicitly sized persisted profile without probing. */
+  useConfiguredDimensions?: boolean;
   localOnly?: boolean;
   /** Bound the one-off remote dimension probe used on a cold API start. */
   requestTimeoutMs?: number;
@@ -1036,6 +1038,9 @@ export class APIEmbeddingProvider implements EmbeddingProvider {
   static async create(options: APIEmbeddingProviderCreateOptions): Promise<APIEmbeddingProvider | null>;
   static async create(options: APIEmbeddingProviderCreateOptions = {}): Promise<APIEmbeddingProvider | null> {
     const config = APIEmbeddingProvider.resolveConfig();
+    if (options.useConfiguredDimensions && options.allowNetworkProbe === false && config.requestedDimensions) {
+      return new APIEmbeddingProvider(config, config.requestedDimensions);
+    }
     const allowNetworkProbe = options.allowNetworkProbe !== false && (!options.localOnly || loopbackEndpoint(config.baseUrl));
 
     // Try cached dimensions first to avoid a network probe on cold start
@@ -1208,9 +1213,10 @@ export class APIEmbeddingProvider implements EmbeddingProvider {
         return null; // miss — let API win
       });
 
+      const pending = apiCall();
       const result = await Promise.race([
         cacheRace,
-        apiCall().then(v => ({ __api: true, v } as const)),
+        pending.then(v => ({ __api: true, v } as const)),
       ]);
 
       if (result && typeof result === 'object' && '__api' in result) {
@@ -1221,7 +1227,7 @@ export class APIEmbeddingProvider implements EmbeddingProvider {
         return result as number[];
       } else {
         // Cache loaded but missed — await the API call
-        embedding = await apiCall();
+        embedding = await pending;
       }
     } else {
       // No cache loading — just call API
@@ -1297,7 +1303,7 @@ export class APIEmbeddingProvider implements EmbeddingProvider {
         if (options?.checkpoint) await checkpointBatch(checkpoint, options);
       } catch (error) {
         const providerLimit = parseBatchLimit(error);
-        if (providerLimit !== null && chunkTexts.length > 1 && providerLimit < chunkTexts.length) {
+        if (options?.retry !== false && providerLimit !== null && chunkTexts.length > 1 && providerLimit < chunkTexts.length) {
           console.error(
             `[memorix] Embedding batch too large for provider, retrying in chunks of ${providerLimit}`,
           );

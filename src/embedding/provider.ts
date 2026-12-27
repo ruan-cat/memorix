@@ -169,6 +169,8 @@ export interface EmbeddingProvider {
 export interface GetEmbeddingProviderOptions {
   /** Avoid remote API dimension probes while preparing a startup index. */
   allowNetworkProbe?: boolean;
+  /** Match an explicitly sized durable index without a probe. */
+  useConfiguredDimensions?: boolean;
   /** Bound a remote API dimension probe for a latency-sensitive caller. */
   requestTimeoutMs?: number;
   /** Called only when a loopback API must probe missing dimensions. */
@@ -407,6 +409,7 @@ function wrapProvider(candidate: EmbeddingProvider): EmbeddingProvider {
       try {
         return await candidate.embed(text, options);
       } catch (error) {
+        if (options?.pinProvider) throw error;
         if (kind === 'api' && getEmbeddingMode() === 'auto' && isTemporaryEmbeddingFailure(error)) {
           warnOnce('[memorix] API embedding temporarily unavailable — switching to local fallback provider');
           const fallback = await createLocalFallbackProvider();
@@ -485,7 +488,7 @@ export async function getEmbeddingProvider(
     if (mode !== 'api' && !(mode === 'auto' && hasAPIEmbeddingConfig())) {
       return null;
     }
-    const cached = await createAPIProvider({ allowNetworkProbe: false });
+    const cached = await createAPIProvider(options);
     return cached ? wrapProvider(cached) : null;
   }
 
