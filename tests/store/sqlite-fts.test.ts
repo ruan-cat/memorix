@@ -40,6 +40,16 @@ describe('SQLite persistent lexical index', () => {
     closeAllDatabases();
   });
 
+  it('keeps ASCII prefixes opt-in, scoped and quoted', async () => {
+    await store.insert(observation({ title: 'Lumen57' }));
+    await store.insert(observation({ id: 2, projectId: 'project-beta', title: 'Lumen58' }));
+    const options = { query: 'Lumen', projectId: 'project-alpha', limit: 10 };
+    expect(await store.searchLexical(options)).toEqual([]);
+    const hits = await store.searchLexical({ ...options, prefix: true });
+    expect(hits.map(hit => hit.observation.id)).toEqual([1]);
+    expect(await store.searchLexical({ ...options, prefix: true, query: 'Lumen*' })).toEqual([]);
+  });
+
   it('keeps lexical results current across insert, update, and delete', async () => {
     await store.insert(observation());
     expect(store.hasLexicalIndex()).toBe(true);
