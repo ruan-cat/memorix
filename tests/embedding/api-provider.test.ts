@@ -26,6 +26,8 @@ function mockHeaders(entries: [string, string][] = []): { get: (key: string) => 
 
 // Mock fs for disk cache
 vi.mock('node:fs/promises', () => ({
+  access: async () => { throw new Error('no disk cache'); },
+  stat: async () => { throw new Error('no disk cache'); },
   readFile: vi.fn(async (path: string) => {
     if (cacheMetadataPayload && path.endsWith('.embedding-api-cache-meta.json')) return cacheMetadataPayload;
     if (!mockDiskFiles.has(path)) throw new Error('no cache');
@@ -37,7 +39,7 @@ vi.mock('node:fs/promises', () => ({
   mkdir: vi.fn().mockResolvedValue(undefined),
 }));
 
-import { APIEmbeddingProvider } from '../../src/embedding/api-provider.ts';
+import { APIEmbeddingProvider, ensureDiskCacheLoaded, resetApiEmbeddingCacheForTests } from '../../src/embedding/api-provider.ts';
 import { clearOllamaOriginCache } from '../../src/embedding/ollama-embed.js';
 
 // Helper: create a mock embedding response
@@ -143,6 +145,31 @@ describe('API Embedding Provider', () => {
   });
 
   describe('initialization', () => {
+    it('reuses the in-flight query on a cold cache miss without a dimension probe', async () => {
+      resetApiEmbeddingCacheForTests();
+      process.env.MEMORIX_EMBEDDING_DIMENSIONS = '384';
+      const provider = await APIEmbeddingProvider.create({
+        allowNetworkProbe: false, useConfiguredDimensions: true,
+      });
+      expect(provider?.dimensions).toBe(384);
+      expect(mockFetch).not.toHaveBeenCalled();
+      const vector = makeVector(384);
+      let finish!: () => void;
+      const response = new Promise<void>(resolve => { finish = resolve; });
+      mockFetch.mockImplementation(async () => {
+        await response;
+        return mockEmbeddingResponse([vector]);
+      });
+      const loading = ensureDiskCacheLoaded();
+      const query = provider!.embed('cache race fixture', { retry: false });
+      await loading;
+      await new Promise(resolve => setImmediate(resolve));
+      finish();
+      await expect(query).resolves.toEqual(vector);
+      expect(embeddingPostCalls()).toHaveLength(1);
+      resetApiEmbeddingCacheForTests();
+    });
+
     it('does not probe remotely when cache-only initialization has no cached dimensions', async () => {
       const provider = await APIEmbeddingProvider.create({ allowNetworkProbe: false });
 
