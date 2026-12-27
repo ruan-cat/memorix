@@ -105,19 +105,26 @@ export function loadTopicHistoryRows(
   observationId: number,
 ): RawTopicHistoryRows {
   const db = getDatabase(dataDir);
-  return db.transaction(() => {
-    const currentRow = db.prepare(`
-      SELECT * FROM observations WHERE id = ? AND projectId = ?
-    `).get(observationId, projectId) as Record<string, unknown> | undefined;
-    if (!currentRow) return { revisions: [] };
-    const revisions = db.prepare(`
-      SELECT observation_id, project_id, revision, revision_at, snapshot_json
-      FROM observation_revisions
-      WHERE observation_id = ? AND project_id = ?
-      ORDER BY revision ASC
-    `).all(observationId, projectId) as RawTopicHistoryRows['revisions'];
-    return { currentRow, revisions };
-  })();
+  return db.transaction(() => selectTopicHistoryRows(db, projectId, observationId))();
+}
+
+/** The caller owns the connection and the read transaction. */
+export function selectTopicHistoryRows(
+  db: Pick<import('node:sqlite').DatabaseSync, 'prepare'>,
+  projectId: string,
+  observationId: number,
+): RawTopicHistoryRows {
+  const currentRow = db.prepare(`
+    SELECT * FROM observations WHERE id = ? AND projectId = ?
+  `).get(observationId, projectId);
+  if (!currentRow) return { revisions: [] };
+  const revisions = db.prepare(`
+    SELECT observation_id, project_id, revision, revision_at, snapshot_json
+    FROM observation_revisions
+    WHERE observation_id = ? AND project_id = ?
+    ORDER BY revision ASC
+  `).all(observationId, projectId) as RawTopicHistoryRows['revisions'];
+  return { currentRow, revisions };
 }
 
 function snapshotForStorage(observation: Observation, revisionCount: number): ObservationRevisionSnapshot {

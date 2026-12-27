@@ -1,5 +1,5 @@
 import type { Observation, ObservationReader } from '../types.js';
-import { loadTopicHistoryRows, type ObservationRevisionSnapshot } from '../store/observation-history-store.js';
+import { loadTopicHistoryRows, type ObservationRevisionSnapshot, type RawTopicHistoryRows } from '../store/observation-history-store.js';
 import { rowToObs } from '../store/sqlite-store.js';
 import { canReadObservation } from './visibility.js';
 import { isEligibleForAutomaticDelivery } from './admission.js';
@@ -40,9 +40,21 @@ export function listObservationRevisions({
   if (!isValidRequest(projectId, observationId)) return [];
 
   const rows = loadTopicHistoryRows(dataDir, projectId, observationId);
+  return visibleTopicRevisions(rows, projectId, observationId, reader);
+}
+
+/** Apply the same history policy to rows from an explicitly read-only connection. */
+export function visibleTopicRevisions(
+  rows: RawTopicHistoryRows,
+  projectId: string,
+  observationId: number,
+  reader?: ObservationReader,
+  includeSnapshot?: (snapshot: ObservationRevisionSnapshot) => boolean,
+): ObservationRevisionView[] {
   if (!rows.currentRow) return [];
 
   const current = rowToObs(rows.currentRow);
+  if (current.id !== observationId) return [];
   const effectiveReader = reader ?? { projectId };
   if (!isReadableTopicObservation(current, projectId, effectiveReader)) return [];
 
@@ -53,6 +65,7 @@ export function listObservationRevisions({
     if (!snapshot || snapshot.id !== observationId || snapshot.projectId !== projectId) continue;
     if (snapshot.topicKey !== current.topicKey || isCompanionRecord(snapshot)) continue;
     if (!isReadableRevisionSnapshot(snapshot, effectiveReader)) continue;
+    if (includeSnapshot && !includeSnapshot(snapshot)) continue;
 
     revisions.push(toView(snapshot, row.revision, row.revision_at));
   }
