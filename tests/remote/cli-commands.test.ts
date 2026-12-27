@@ -12,6 +12,8 @@ import { makeRemoteMcpFixture } from './mcp-fixture.js';
 it('runs remote CLI reads with project isolation and refuses unsupported operations', async () => {
   vi.stubEnv('MEMORIX_EMBEDDING', 'off');
   vi.stubEnv('MEMORIX_CLI_ACTOR_ID', undefined);
+  vi.stubEnv('MEMORIX_CLI_PROJECT_ROOT', undefined);
+  vi.stubEnv('MEMORIX_PROJECT_ROOT', undefined);
   const f = await makeRemoteMcpFixture();
   const root = mkdtempSync(join(tmpdir(), 'mx-remote-cli-'));
   const remote = createRemoteMcpHandler({ ...f.config, timeoutMs: 5000, maxSessions: 4 });
@@ -51,6 +53,20 @@ it('runs remote CLI reads with project isolation and refuses unsupported operati
     const context = await run('context', '--task', 'Birch', '--json');
     expect(context.project.id).toBe('library/catalog');
     expect(JSON.stringify(context)).toContain('second branch');
+    const otherRoot = join(root, 'other');
+    execFileSync('git', ['init', '-q', otherRoot], { stdio: 'pipe' });
+    execFileSync('git', ['-C', otherRoot, 'remote', 'add', 'origin', f.otherOrigin], { stdio: 'pipe' });
+    vi.stubEnv('MEMORIX_PROJECT_ROOT', otherRoot);
+    const fromEnv = await run('memory', 'search', 'Birch', '--json');
+    expect(fromEnv.project.id).toBe('archive/catalog');
+    expect(fromEnv.entries.map((entry: { id: number }) => entry.id)).toEqual([f.otherId]);
+    vi.stubEnv('MEMORIX_CLI_PROJECT_ROOT', root);
+    expect((await run('search', 'Birch', '--json')).project.id).toBe('library/catalog');
+    const longTask = 'Birch ' + '继续'.repeat(300);
+    const bounded = await run('context', '--task', longTask, '--refresh', 'auto', '--agent', 'codex', '--brief-json');
+    expect(bounded.task).toBe(longTask);
+    expect(bounded.remote).toMatchObject({ agent: 'codex', workflows: 'unavailable', queryTruncated: true });
+    expect(bounded.brief).toContain('second branch');
     await expect(runRemoteCli(profile, ['memory', 'detail', '--id', `obs:${f.id}@archive/catalog`, '--json']))
       .rejects.toThrow();
     await expect(runRemoteCli(profile, ['memory', 'detail', '--id', String(f.otherId), '--json']))

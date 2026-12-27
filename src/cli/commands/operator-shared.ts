@@ -59,11 +59,8 @@ export function enterEnvProjectRoot(): void {
   process.env.MEMORIX_PROJECT_ROOT = root;
 }
 
-async function resolveCliProjectContext(options?: CliContextOptions): Promise<{
-  project: ProjectInfo;
-  dataDir: string;
-  invocation: ReturnType<typeof getCliInvocation>;
-}> {
+/** Select the native Git root without touching local memory or recording a launch. */
+export function resolveCliGitProject(options?: CliContextOptions) {
   const invocation = getCliInvocation();
   const requestedRoot = options?.projectRoot
     ?? invocation.projectRoot
@@ -78,7 +75,11 @@ async function resolveCliProjectContext(options?: CliContextOptions): Promise<{
     throw new Error(detail);
   }
 
-  const project = detection.project;
+  return { project: detection.project, invocation };
+}
+
+async function resolveCliProjectContext(options?: CliContextOptions) {
+  const { project, invocation } = resolveCliGitProject(options);
   const dataDir = await getProjectDataDir(project.id);
   writeLastProjectRoot(project.rootPath);
   return { project, dataDir, invocation };

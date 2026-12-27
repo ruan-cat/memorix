@@ -1,13 +1,14 @@
 import { renderTaskWorksetPrompt, type TaskWorkset } from '../knowledge/workset.js';
 import { buildBoundedContextReceipt } from '../knowledge/context-receipt.js';
 import { resolveTaskLens } from '../codegraph/task-lens.js';
-import type { MemorixDocument, ProjectInfo } from '../types.js';
+import type { AgentTarget, MemorixDocument, ProjectInfo } from '../types.js';
 
 /** Project only previously authorized, project-visible remote documents. */
 export function projectRemoteContext(input: {
   project: ProjectInfo; task?: string; documents: MemorixDocument[]; elapsedMs: number;
+  agent?: AgentTarget; refresh?: 'auto' | 'never'; queryTruncated?: boolean;
 }) {
-  const task = (input.task ?? '').trim().slice(0, 512);
+  const task = (input.task ?? '').trim();
   const lens = resolveTaskLens(task);
   const eligible = input.documents.filter(doc => doc.projectId === input.project.id && doc.status === 'active'
     && (doc.visibility == null || doc.visibility === 'project')
@@ -40,7 +41,11 @@ export function projectRemoteContext(input: {
     ], scheduledActions: [],
   };
   const workset: TaskWorkset = { ...base, budget, receipt, prompt: rendered.prompt };
-  const bounded = { ...buildBoundedContextReceipt({ workset }),
+  const remote = {
+    mode: 'lexical', readOnly: true, code: 'unavailable', session: 'unavailable', workflows: 'unavailable',
+    ...(input.agent ? { agent: input.agent } : {}), queryTruncated: !!input.queryTruncated,
+  };
+  const bounded = { ...buildBoundedContextReceipt({ workset }), remote,
     code: { selected: 'unavailable', quality: 'unavailable', externalState: 'unavailable' } };
   const project = input.project;
   const detailed = {
@@ -51,10 +56,10 @@ export function projectRemoteContext(input: {
     overview: { project, code: { provider: 'unavailable', files: 0, symbols: 0, edges: 0, refs: 0, languages: [] },
       memory: { total: documents.length, active: documents.length },
       freshness: { current: 0, suspect: 0, stale: 0, unbound: documents.length }, suggestedReads: [] },
-    refresh: { mode: 'never', performed: false, reason: 'disabled', message: 'Unavailable for remote read-only context.' },
+    refresh: { mode: input.refresh ?? 'never', performed: false, reason: 'disabled', message: 'Unavailable for remote read-only context.' },
     providerQuality: { selected: 'unavailable', selectedQuality: 'unavailable' },
     workset, ...(task ? { task } : {}),
-    remote: { mode: 'lexical', readOnly: true, code: 'unavailable', session: 'unavailable' },
+    remote,
   };
   return { detailed, bounded, text: rendered.prompt };
 }

@@ -3,14 +3,12 @@ import { normalizeMemoryBrowseQuery } from '../compact/engine.js';
 import { formatIndexTable, formatObservationDetail } from '../compact/index-format.js';
 import { parseMemoryRef } from '../memory/refs.js';
 import { validateTopicKey } from '../memory/topic-detail.js';
-import { detectProject } from '../project/detector.js';
-import { isHomeDirectory } from '../project/launch-root.js';
 import type { MemorixDocument } from '../types.js';
 import contextCommand, { coerceAgentTarget, coerceRefreshMode } from './commands/context.js';
 import memoryCommand, { getIdArg, getStringArg } from './commands/memory.js';
 import {
   asStringArg, coerceObservationStatus, coerceRetrievalQuality, emitResult,
-  lastStringArg, parseCsvList, parsePositiveInt,
+  lastStringArg, parseCsvList, parsePositiveInt, resolveCliGitProject,
 } from './commands/operator-shared.js';
 import { getCliInvocation } from './invocation.js';
 import { projectRemoteContext } from './remote-context.js';
@@ -29,8 +27,8 @@ export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
   const action = command === 'memory' ? positional.shift() : command;
   if (!(action === 'search' || (command === 'memory' && action === 'detail') || command === 'context')) throw unsupported();
   if (args.scope && args.scope !== 'project') throw unsupported();
-  const local = detectProject(process.cwd());
-  if (!local?.gitRemote || isHomeDirectory(local.rootPath)) throw new Error('Remote reads require a Git repository with an origin.');
+  const { project: local } = resolveCliGitProject();
+  if (!local.gitRemote) throw new Error('Remote reads require a Git repository with an origin.');
   const reader = createRemoteCliReader(profile, local.gitRemote);
   // The historical project ID comes from the service, while rootPath belongs to this client.
   const project = (id: string) => ({ ...local, id });
@@ -85,7 +83,7 @@ export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
   const startedAt = Date.now();
   const task = asStringArg(args.task) || asStringArg(args.input);
   const refresh = coerceRefreshMode(lastStringArg(args.refresh));
-  coerceAgentTarget(lastStringArg(args.agent));
+  const agent = coerceAgentTarget(lastStringArg(args.agent));
   if (refresh === 'always' || args.taskId || args.conditions || args.resume || args.fallback) {
     throw new Error('Remote read-only context cannot refresh files, open a task ledger or claim a fallback budget.');
   }
@@ -93,6 +91,9 @@ export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
   const { projectId, entries } = await reader.search(query, 'thorough', 3, !task || !normalizeMemoryBrowseQuery(query));
   const ids = entries.map(row => row.id);
   const documents = ids.length ? (await reader.detail(ids)).documents : [];
-  const result = projectRemoteContext({ project: project(projectId), documents, task, elapsedMs: Date.now() - startedAt });
+  const result = projectRemoteContext({
+    project: project(projectId), documents, task, agent, refresh,
+    elapsedMs: Date.now() - startedAt, queryTruncated: !!task && task.length > query.length,
+  });
   emitResult(args.briefJson ? result.bounded : result.detailed, result.text, !!args.json || !!args.briefJson);
 }
