@@ -18,6 +18,7 @@ it('checks the live registry and never follows a legacy alias into another proje
     set({ ...group, gitRemote: 'git@atlas.example.invalid:library/catalog.git' }, other);
     expect(check()).toBe(true);
     for (const value of [
+      { ...group, identityVerified: false },
       { ...group, aliases: [id, other.canonical] },
       { ...other, aliases: [id, other.canonical], identityVerified: true },
       { ...group, gitRemote: 'https://harbor.example.invalid/library/catalog' },

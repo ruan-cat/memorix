@@ -14,7 +14,8 @@ export function acceptsRemoteAliasState(dataDir: string, projectId: string, orig
           !group.aliases.every((id: unknown) => typeof id === 'string')) return false;
       const remote = group.gitRemote === undefined ? undefined : normalizeRemoteOrigin(group.gitRemote);
       if (group.canonical !== projectId && !group.aliases.includes(projectId) && remote !== origin) continue;
-      if (found || group.canonical !== projectId || group.aliases.length !== 1 || group.aliases[0] !== projectId) return false;
+      if (found || group.identityVerified === false || group.canonical !== projectId ||
+          group.aliases.length !== 1 || group.aliases[0] !== projectId) return false;
       if (remote !== undefined && remote !== origin) return false;
       found = true;
     }
