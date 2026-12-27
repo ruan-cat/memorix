@@ -6,6 +6,7 @@ export default defineConfig({
     index: 'src/index.ts',
     types: 'src/types.ts',
     sdk: 'src/sdk.ts',
+    'remote-reader': 'src/remote-reader.ts',
     agent: 'src/runtime/agent-memory.ts',
     'native-memory': 'src/runtime/native-memory.ts',
     'maintenance-runner': 'src/runtime/maintenance-runner.ts',

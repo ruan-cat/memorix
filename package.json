@@ -35,6 +35,10 @@
     "./sdk": {
       "import": "./dist/sdk.js",
       "types": "./dist/sdk.d.ts"
+    },
+    "./remote-reader": {
+      "types": "./dist/remote-reader.d.ts",
+      "import": "./dist/remote-reader.js"
     }
   },
   "files": [
