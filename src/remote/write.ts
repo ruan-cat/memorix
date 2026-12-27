@@ -118,6 +118,11 @@ function persist(db: DatabaseSync, { observation, changed }: Pending, generation
     enqueueMaintenanceInTransaction(db, {
       projectId, kind: 'observation-project', dedupeKey: 'observation-project:' + id, payload: { observationId: id },
     });
+    if (observation.status === 'active' && observation.sourceDetail === 'explicit' && observation.visibility === 'project') {
+      enqueueMaintenanceInTransaction(db, {
+        projectId, kind: 'claim-derive', dedupeKey: 'claim-derive:' + id, payload: { observationId: id },
+      });
+    }
   }
   return {
     id, changed, createdAt, updatedAt: observation.updatedAt ?? createdAt,
