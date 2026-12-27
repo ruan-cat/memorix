@@ -1,6 +1,6 @@
 # Experimental remote reader
 
-`memorix/remote-reader` is an experimental opt-in API for Node.js 22.19 or newer. Importing it starts no listener and grants no access. It adds no MCP or CLI operations.
+`memorix/remote-reader` is an experimental opt-in API for Node.js 22.19 or newer. Importing it starts no listener and grants no access. The optional HTTP MCP mode below uses the same reader. Normal CLI and MCP workflows are unchanged.
 
 ## Local administration
 
@@ -46,6 +46,25 @@ const server = createServer(createRemoteReadHandler({ dataDir, accessDir }));
 Mount the memory directory and the grant registry read-only in the serving process. Ensure the operator and reader see the same live registry. Keep the registry separate from memory data, with private directory permissions.
 
 The operator can serve a consistent standalone SQLite backup in rollback journal mode, or expose the live WAL directory through a read-only mount. Opening a WAL database on a writable filesystem can create [SQLite sidecars](https://www.sqlite.org/wal.html#read_only_databases) even with a read-only connection. The reader checks the [file header](https://www.sqlite.org/fileformat2.html#file_format_version_numbers) before opening it. WAL mode requires readable `-wal` and `-shm` files and denies write access by the reader to the directory and shared index. If these checks fail, the reader returns `unavailable`. Never copy just the main file from a live WAL database. Only the operator prepares snapshots, and the serving process never changes journal mode.
+
+## Optional HTTP MCP mode
+
+The experimental native listener can be started with `memorix serve-http --remote-read-only --host 127.0.0.1 --port 3211`. Set `MEMORIX_REMOTE_DATA_DIR` and `MEMORIX_REMOTE_ACCESS_DIR` to separate prepared absolute directories. The listener does not discover configuration. Use secure private forwarding to reach the loopback listener. Do not set `MEMORIX_HTTP_AUTH_TOKEN` or use local `--cwd`, `--mode` or `--vector-backfill-limit` options in this mode.
+
+Every request to `/mcp` requires a per-device bearer credential in `Authorization` and the complete Git HTTPS or SSH origin in `Mcp-Project-Origin`. Do not send local project-root or project-handle headers. The resident local mode rejects the remote origin header and the local Git default remains unchanged. Revoked or rotated credentials are denied.
+
+| Tool | Read-only behavior |
+| --- | --- |
+| `memorix_session_start` | Checks the binding. Optional `agent` is descriptive. No business session is written and `projectRoot` is not accepted. |
+| `memorix_search` | Searches the selected project using `query`. Optional `limit` ranges from 1 to 50 and defaults to 20. |
+| `memorix_detail` | Reads 1 to 20 observation `ids` within the selected project. |
+| `memorix_history` | Reads the retained history for one observation `id`. |
+
+Tool results include `structuredContent` and text. This mode does not provide stored business sessions, a dashboard, write tools or vector tools.
+
+Legacy clients initialize a session whose ID is pinned to the device and origin. Expiration, termination or server restart causes HTTP 404 for that session, after which the client must initialize again. `MEMORIX_SESSION_TIMEOUT_MS` uses the same timeout parser as the normal listener. Modern protocol `2026-07-28` uses per-request metadata and does not issue session IDs or project handles.
+
+`GET /health` reports the mode for liveness only. Existing manual clients on normal endpoints are unaffected.
 
 ## Request contract
 
