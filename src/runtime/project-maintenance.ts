@@ -153,11 +153,15 @@ async function loadWorkspaceForMaintenance(
   return versioned ?? local;
 }
 
+export interface VectorBackfillBudget {
+  remaining: number;
+}
+
 export function createProjectMaintenanceHandler(
   projectId: string,
   projectDir: string,
   projectRoot?: string,
-  options: { maintenanceQueue?: MaintenanceQueue } = {},
+  options: { maintenanceQueue?: MaintenanceQueue; vectorBudget?: VectorBackfillBudget } = {},
 ): MaintenanceJobHandler {
   return async (job): Promise<MaintenanceJobRunResult> => {
     if (job.projectId !== projectId) {
@@ -607,10 +611,21 @@ export function createProjectMaintenanceHandler(
       return { action: 'complete' };
     }
 
+    let limit = vectorBatchSize(job.payload);
+    const budget = options.vectorBudget;
+    if (budget) {
+      // Other handlers may have claimed their jobs while this one was awaiting
+      // detection. Reserve synchronously before dispatch, including on failure.
+      if (budget.remaining <= 0) return { action: 'reschedule', delayMs: 0, resetAttempts: true };
+      limit = Math.min(limit, before.missing, budget.remaining);
+      budget.remaining -= limit;
+    }
     const result = await backfillVectorEmbeddings({
-      projectId,
-      limit: vectorBatchSize(job.payload),
+      projectId, limit, ...(budget ? { retry: false } : {}),
     });
+    // A busy backfill returns zero attempts. Only release the unattempted
+    // part of this reservation. Provider errors still consume their slots.
+    if (budget && result.attempted < limit) budget.remaining += limit - result.attempted;
     const after = getVectorStatus(projectId);
     if (after.missing === 0) {
       resolveSupersededVectorFailures(projectDir, projectId);

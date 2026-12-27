@@ -398,6 +398,13 @@ async function upgradeVectorSchemaAfterFirstEmbedding(embedding: number[]): Prom
   return vectorSchemaUpgradePromise;
 }
 
+/** Only needed for unbound stores without a persistent lexical index. */
+export async function prepareUnboundSearchIndex(dir: string): Promise<void> {
+  if (searchIndexPrepared) return;
+  await initObservations(dir);
+  await prepareSearchIndex({ vectorMaintenance: 'off' });
+}
+
 /**
  * Initialize the observations manager with a project directory.
  * Auto-initializes the ObservationStore if not already set.
@@ -1649,18 +1656,30 @@ export async function waitForMissingVectorDetection(): Promise<void> {
 }
 
 export async function prepareSearchIndex(
-  options: { skipCachedVectors?: boolean; awaitMissingVectors?: boolean; requirePersistentVectors?: boolean } = {},
+  options: {
+    skipCachedVectors?: boolean;
+    awaitMissingVectors?: boolean;
+    requirePersistentVectors?: boolean;
+    /** HTTP may read only, or detect misses while the listener owns scheduling. */
+    vectorMaintenance?: 'off' | 'detect';
+  } = {},
 ): Promise<number> {
   if (searchIndexPrepared) {
     if (options.awaitMissingVectors) await waitForMissingVectorDetection();
     return 0;
   }
 
+  // An empty dimensions cache does not mean the durable vectors are absent.
+  // Resolve the same profile as the HTTP read before classifying any misses.
+  if (options.vectorMaintenance === 'detect' && !isEmbeddingExplicitlyDisabled()) {
+    await getDb({ allowNetworkProbe: false, useConfiguredDimensions: true });
+  }
+
   if (largeCorpusLazyMode && getObservationStore().hasLexicalIndex?.()) {
     // Search is served by SQLite FTS5 plus the optional persistent semantic
     // shadow index. Do not pay the old full-corpus Orama hydration cost.
     searchIndexPrepared = true;
-    if (!isEmbeddingExplicitlyDisabled()) {
+    if (options.vectorMaintenance !== 'off' && !isEmbeddingExplicitlyDisabled()) {
       const store = getObservationStore();
       const projects = await store.listProjectIds?.() ?? [];
       // Initialize the lightweight vector schema without hydrating the corpus.
@@ -1681,18 +1700,20 @@ export async function prepareSearchIndex(
             pending = true;
           }
         }
-        if (pending) queueVectorBackfill(projectId);
+        if (pending && options.vectorMaintenance !== 'detect') queueVectorBackfill(projectId);
       }
     }
     return 0;
   }
 
   const count = await hydrateIndexForStartup(observations as unknown as any[], {
-    skipCachedVectors: options.skipCachedVectors,
+    // In HTTP mode even a cache restore can publish vectors and start an ANN
+    // build. Let only the budgeted maintenance batch consult the vector cache.
+    skipCachedVectors: options.skipCachedVectors || options.vectorMaintenance !== undefined,
   });
-  if (count === 0) {
+  if (count === 0 || options.vectorMaintenance === 'off') {
     searchIndexPrepared = true;
-    return 0;
+    return count;
   }
 
   const hydratedProjectDir = projectDir;
@@ -1729,7 +1750,9 @@ export async function prepareSearchIndex(
           projectsWithMissingVectors.add(obs.projectId);
         }
       }
-      for (const projectId of projectsWithMissingVectors) queueVectorBackfill(projectId);
+      if (options.vectorMaintenance !== 'detect') {
+        for (const projectId of projectsWithMissingVectors) queueVectorBackfill(projectId);
+      }
     }
   };
 
@@ -1842,6 +1865,7 @@ export async function probeSearchIndex(projectId: string): Promise<string> {
 export async function backfillVectorEmbeddings(options: {
   projectId?: string;
   limit?: number;
+  retry?: boolean;
 } = {}): Promise<{
   attempted: number;
   succeeded: number;
@@ -1898,7 +1922,10 @@ export async function backfillVectorEmbeddings(options: {
 
     let embeddings: number[][] | null = null;
     try {
-      const provider = await getEmbeddingProvider();
+      const provider = options.retry === false
+        ? await getEmbeddingProvider({ allowNetworkProbe: false, useConfiguredDimensions: true })
+          ?? await getEmbeddingProvider({ retry: false })
+        : await getEmbeddingProvider();
       if (!provider) {
         if (isEmbeddingExplicitlyDisabled()) {
           for (const candidate of candidates) clearVectorMissing(candidate.id);
@@ -1910,7 +1937,10 @@ export async function backfillVectorEmbeddings(options: {
         // API providers batch and cache this efficiently; local providers can use
         // their native batch path. Index writes stay sequential because Orama is
         // process-local mutable state.
-        embeddings = await provider.embedBatch(candidates.map((candidate) => candidate.text));
+        const texts = candidates.map((candidate) => candidate.text);
+        embeddings = options.retry === false
+          ? await provider.embedBatch(texts, { retry: false, pinProvider: true })
+          : await provider.embedBatch(texts);
       }
     } catch (error) {
       recordFailure(vectorBackfillError(error));

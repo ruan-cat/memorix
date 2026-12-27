@@ -635,6 +635,7 @@ export class MaintenanceJobWorker {
   private readonly pollIntervalMs: number;
   private readonly projectId?: string;
   private readonly kinds?: readonly MaintenanceJobKind[];
+  private readonly canClaim?: () => boolean;
   private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
   private activeGraphId?: string;
@@ -648,6 +649,7 @@ export class MaintenanceJobWorker {
       pollIntervalMs?: number;
       projectId?: string;
       kinds?: readonly MaintenanceJobKind[];
+      canClaim?: () => boolean;
     } = {},
   ) {
     this.workerId = options.workerId ?? `memorix-${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -655,10 +657,16 @@ export class MaintenanceJobWorker {
     this.pollIntervalMs = clampPositiveInteger(options.pollIntervalMs, DEFAULT_POLL_INTERVAL_MS);
     this.projectId = options.projectId;
     this.kinds = options.kinds;
+    this.canClaim = options.canClaim;
   }
 
   async runOnce(now = Date.now()): Promise<{ state: 'idle' | 'busy' | 'completed' | 'rescheduled' | 'failed'; job?: MaintenanceJob }> {
     if (this.running) return { state: 'busy' };
+    if (this.canClaim && !this.canClaim()) {
+      // A shared HTTP budget can be exhausted by another session.
+      this.stop();
+      return { state: 'idle' };
+    }
     this.running = true;
     try {
       const job = this.store.claimNext({
@@ -720,9 +728,9 @@ export class MaintenanceJobWorker {
 
   start(): void {
     if (this.timer) return;
-    void this.runOnce().catch(() => {});
     this.timer = setInterval(() => { void this.runOnce().catch(() => {}); }, this.pollIntervalMs);
     this.timer.unref?.();
+    void this.runOnce().catch(() => {});
   }
 
   stop(options: { pauseGraph?: boolean } = {}): void {
