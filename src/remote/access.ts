@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from './database.js';
 import { normalizeRemoteOrigin, validRepositoryPath } from './origin.js';
 
 interface Device { accountId: string; deviceId: string }
