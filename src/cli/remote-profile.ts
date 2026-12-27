@@ -5,6 +5,7 @@ import { join } from 'node:path';
 export interface RemoteProfile {
   endpoint: string;
   credential: string;
+  write?: boolean;
 }
 
 // Keep the selection independent of project files, dotenv and MEMORIX_DATA_DIR.
@@ -23,7 +24,9 @@ export function readRemoteProfile(home = homedir()): RemoteProfile | undefined {
     const value: unknown = JSON.parse(readFileSync(config, 'utf8'));
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
     const profile = value as Record<string, unknown>;
-    if (Object.keys(profile).some(key => key !== 'enabled' && key !== 'endpoint') || typeof profile.enabled !== 'boolean') throw invalid();
+    if (Object.keys(profile).some(key => key !== 'enabled' && key !== 'endpoint' && key !== 'write')
+      || typeof profile.enabled !== 'boolean'
+      || (profile.write !== undefined && typeof profile.write !== 'boolean')) throw invalid();
     let endpoint: string | undefined;
     if (profile.endpoint !== undefined) {
       if (typeof profile.endpoint !== 'string') throw invalid();
@@ -45,7 +48,7 @@ export function readRemoteProfile(home = homedir()): RemoteProfile | undefined {
       if (!stat.isFile() || stat.size > 45 || (process.platform !== 'win32' && (stat.mode & 0o177) !== 0)) throw invalid();
       const raw = readFileSync(fd, 'utf8');
       if (!/^[A-Za-z0-9_-]{43}(?:\r?\n)?$/.test(raw)) throw invalid();
-      return { endpoint, credential: raw.trimEnd() };
+      return { endpoint, credential: raw.trimEnd(), ...(profile.write === true ? { write: true } : {}) };
     } finally {
       closeSync(fd);
     }

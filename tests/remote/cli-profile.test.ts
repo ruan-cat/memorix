@@ -37,7 +37,29 @@ describe('user remote profile', () => {
   );
 
   it.each([
+    { enabled: true, write: undefined, expected: { endpoint, credential } },
+    { enabled: true, write: false, expected: { endpoint, credential } },
+    { enabled: true, write: true, expected: { endpoint, credential, write: true } },
+    { enabled: false, write: false, expected: undefined },
+    { enabled: false, write: true, expected: undefined },
+  ])('requires an explicit enabled write grant: $enabled / $write', ({ enabled, write, expected }) => {
+    mkdirSync(dir);
+    config({ enabled, endpoint, ...(write === undefined ? {} : { write }) });
+    key();
+    expect(readRemoteProfile(home)).toEqual(expected);
+  });
+
+  it.each([null, 'true', 'false', 0, 1, [], {}])('rejects an invalid write value: %o', write => {
+    mkdirSync(dir);
+    for (const enabled of [true, false]) {
+      config({ enabled, endpoint, write });
+      expect(() => readRemoteProfile(home)).toThrow('Invalid or inaccessible remote profile.');
+    }
+  });
+
+  it.each([
     {}, { enabled: true }, { enabled: 'true', endpoint }, { enabled: false, extra: true },
+    { enabled: true, endpoint, write: true, extra: true },
     { enabled: false, endpoint: 'http://example.invalid/mcp' },
     { enabled: true, endpoint: 'http://127.1/mcp' },
     { enabled: true, endpoint: 'http://localhost/mcp' },
