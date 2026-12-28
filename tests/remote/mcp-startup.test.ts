@@ -73,6 +73,13 @@ it('rejects both remote modes before starting a listener', async () => {
   } as any)).rejects.toThrow(/cannot be used together/);
 });
 
+it.each([{}, { 'remote-read-only': true }, { 'remote-read-write': true }])('requires explicit personal access for context: %o', async mode => {
+  await expect(serveHttp.run!({
+    args: { _: [], ...mode, 'remote-personal-context': true }, rawArgs: [], cmd: serveHttp,
+  } as any)).rejects.toThrow(/requires --remote-personal/);
+  await expect(startRemoteMcp({ ...options, allowPersonalContext: true })).rejects.toThrow(/requires personal access/);
+});
+
 it.each([{}, { 'remote-read-only': true }])('rejects remote sessions without remote writes: %o', async mode => {
   await expect(serveHttp.run!({
     args: { _: [], ...mode, 'remote-sessions': true }, rawArgs: [], cmd: serveHttp,
@@ -81,10 +88,12 @@ it.each([{}, { 'remote-read-only': true }])('rejects remote sessions without rem
 });
 
 it.each([
-  ['remote-read-only', false, false],
-  ['remote-read-write', true, false],
-  ['remote-read-write', true, true],
-] as const)('selects %s with writes=%s sessions=%s before starting the local control plane', async (mode, allowWrites, allowSessions) => {
+  ['remote-read-only', false, false, false],
+  ['remote-read-write', true, false, false],
+  ['remote-read-write', true, true, false],
+  ['remote-read-only', false, false, true],
+  ['remote-read-write', true, true, true],
+] as const)('selects %s with writes=%s sessions=%s personalContext=%s before starting the local control plane', async (mode, allowWrites, allowSessions, personalContext) => {
   const root = mkdtempSync(join(tmpdir(), 'mx-startup-mode-'));
   try {
     const data = join(root, 'data');
@@ -100,10 +109,16 @@ it.each([
     writeFileSync(join(access, 'remote-access.sqlite'), '');
     vi.stubEnv('MEMORIX_REMOTE_DATA_DIR', data);
     vi.stubEnv('MEMORIX_REMOTE_ACCESS_DIR', access);
-    await expect(serveHttp.run!({ args: { _: [], [mode]: true, 'remote-sessions': allowSessions }, rawArgs: [], cmd: serveHttp } as any))
+    await expect(serveHttp.run!({ args: { _: [], [mode]: true, 'remote-sessions': allowSessions,
+      'remote-personal': personalContext, 'remote-personal-context': personalContext }, rawArgs: [], cmd: serveHttp } as any))
       .rejects.toThrow('unexpected listener');
     const handlerOptions = vi.mocked(createRemoteMcpHandler).mock.calls[0][0];
     expect(handlerOptions).toMatchObject({ dataDir: data, accessDir: access });
+    if (personalContext) expect(handlerOptions).toMatchObject({ allowPersonal: true, allowPersonalContext: true });
+    else {
+      expect(handlerOptions).not.toHaveProperty('allowPersonal');
+      expect(handlerOptions).not.toHaveProperty('allowPersonalContext');
+    }
     if (allowWrites) expect(handlerOptions).toMatchObject({ allowWrites: true });
     else expect(handlerOptions).not.toHaveProperty('allowWrites');
     if (allowSessions) expect(handlerOptions).toMatchObject({ allowSessions: true });

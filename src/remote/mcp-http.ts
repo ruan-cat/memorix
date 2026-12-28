@@ -15,6 +15,7 @@ import { callRemoteTool, remoteTools } from './mcp-tools.js';
 import { waitForRemoteLock } from './lock-wait.js';
 import { operationInput } from './operation.js';
 import { normalizeRemoteOrigin } from './origin.js';
+import { personalContextInput } from './personal-context-contract.js';
 import { personalInput } from './personal-contract.js';
 import { readRemoteProject, type RemoteReadConfig } from './reader.js';
 import { runRemoteSession, sessionInput } from './session.js';
@@ -32,6 +33,7 @@ interface Options extends RemoteReadConfig {
   allowWrites?: boolean;
   allowSessions?: boolean;
   allowPersonal?: boolean;
+  allowPersonalContext?: boolean;
 }
 
 const personalTool: Tool = {
@@ -40,6 +42,19 @@ const personalTool: Tool = {
   inputSchema: z.toJSONSchema(personalInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema'],
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 };
+
+const personalContextTool: Tool = {
+  name: 'memorix_personal_context',
+  description: 'Before answering a task that may depend on user preferences, look up applicable personal rules. Pass the complete task with its exceptions. Explicit instructions take precedence. An empty task checks availability only.',
+  inputSchema: z.toJSONSchema(personalContextInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema'],
+  annotations: { readOnlyHint: true, openWorldHint: false },
+};
+
+async function personalContextCall(config: Options, token: string, origin: string, args: unknown, signal: AbortSignal) {
+  const { runRemotePersonalContext } = await import('./personal.js');
+  const page = await waitForRemoteLock(signal, attempt => runRemotePersonalContext(config, token, origin, args, attempt));
+  return { content: [{ type: 'text' as const, text: JSON.stringify(page) }], structuredContent: { ...page }, isError: !page.ok };
+}
 
 function personalEnabled(config: Options, token: string, origin: string) {
   return config.allowPersonal && withRemotePersonalGrant(config.accessDir, token, origin, () => true);
@@ -88,11 +103,17 @@ function legacyServer(config: Options, origin: string) {
     const token = extra.authInfo?.token ?? '';
     const available = [...tools];
     if (sessionEnabled(config, token, origin)) available.push(sessionTool);
-    if (personalEnabled(config, token, origin)) available.push(personalTool);
+    if (personalEnabled(config, token, origin)) {
+      available.push(personalTool);
+      if (config.allowPersonalContext) available.push(personalContextTool);
+    }
     return { tools: available };
   });
   server.setRequestHandler(CallToolRequestSchema, ({ params }, extra) => {
     const token = extra.authInfo?.token ?? '';
+    if (params.name === personalContextTool.name && config.allowPersonal && config.allowPersonalContext) {
+      return personalContextCall(config, token, origin, params.arguments, extra.signal);
+    }
     if (params.name === personalTool.name && config.allowPersonal) {
       return personalCall(config, token, origin, params.arguments, extra.signal);
     }
@@ -126,6 +147,7 @@ export function createRemoteMcpHandler(options: Options) {
 
   // Compiling a fresh schema per request retains a validator per call in the SDK.
   // Share only the static input validator, never the server, handler or grant.
+  let personalContextSchema: ReturnType<typeof fromJsonSchema> | undefined;
   let personalSchema: ReturnType<typeof fromJsonSchema> | undefined;
   let operationSchema: ReturnType<typeof fromJsonSchema> | undefined;
 
@@ -142,6 +164,13 @@ export function createRemoteMcpHandler(options: Options) {
       }, async (args) => callRemoteTool(options, token, origin, tool.name, args));
     }
     if (personalEnabled(options, token, origin)) {
+      if (options.allowPersonalContext) {
+        personalContextSchema ??= fromJsonSchema(personalContextTool.inputSchema);
+        server.registerTool(personalContextTool.name, {
+          description: personalContextTool.description, inputSchema: personalContextSchema,
+          annotations: personalContextTool.annotations,
+        }, async (args, request) => personalContextCall(options, token, origin, args, request.mcpReq.signal));
+      }
       personalSchema ??= fromJsonSchema(personalTool.inputSchema);
       server.registerTool(personalTool.name, {
         description: personalTool.description, inputSchema: personalSchema,
@@ -240,7 +269,8 @@ export function createRemoteMcpHandler(options: Options) {
     if (discover || req.headers['mcp-protocol-version'] === MCP_MODERN_PROTOCOL_VERSION ||
         req.headers['mcp-stateless'] === 'true') {
       // An explicit denial is distinguishable from a lost commit acknowledgement.
-      if (options.allowPersonal && message?.method === 'tools/call' && message.params?.name === personalTool.name &&
+      if (options.allowPersonal && message?.method === 'tools/call' &&
+          (message.params?.name === personalTool.name || (options.allowPersonalContext && message.params?.name === personalContextTool.name)) &&
           !personalEnabled(options, credential, origin)) return fail(res, 403, 'Personal access denied');
       if (message?.method === 'tools/call' && message.params?.name === sessionTool.name &&
           !sessionEnabled(options, credential, origin)) return fail(res, 403, 'Session access denied');

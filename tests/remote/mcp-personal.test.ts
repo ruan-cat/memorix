@@ -18,7 +18,12 @@ it('exposes personal tools only with an explicit grant across modern and legacy 
   });
   const enabled = createRemoteMcpHandler({ ...f.config, timeoutMs: 5000, maxSessions: 6, allowWrites: true, allowPersonal: true });
   const disabled = createRemoteMcpHandler({ ...f.config, timeoutMs: 5000, maxSessions: 6, allowWrites: true });
-  const servers = [createServer(enabled.handle), createServer(disabled.handle)];
+  const contextEnabled = createRemoteMcpHandler({ ...f.config, timeoutMs: 5000, maxSessions: 6,
+    allowWrites: true, allowPersonal: true, allowPersonalContext: true });
+  const contextAlone = createRemoteMcpHandler({ ...f.config, timeoutMs: 5000, maxSessions: 6,
+    allowWrites: true, allowPersonalContext: true });
+  const servers = [createServer(enabled.handle), createServer(disabled.handle),
+    createServer(contextEnabled.handle), createServer(contextAlone.handle)];
   try {
     for (const server of servers) await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
@@ -77,14 +82,27 @@ it('exposes personal tools only with an explicit grant across modern and legacy 
     expect(await names(await send(0, writer, 'tools/list'))).toEqual([...baseline, 'memorix_long_term'].sort());
     expect(await names(await send(0, reader, 'tools/list'))).toEqual([...baseline, 'memorix_long_term'].sort());
     expect(await names(await send(0, projectOnly, 'tools/list'))).not.toContain('memorix_long_term');
+    const contextTools = [...baseline, 'memorix_long_term', 'memorix_personal_context'].sort();
+    expect(await names(await send(2, writer, 'tools/list'))).toEqual(contextTools);
+    expect(await names(await send(2, reader, 'tools/list'))).toEqual(contextTools);
+    expect(await names(await send(2, projectOnly, 'tools/list'))).not.toContain('memorix_personal_context');
+    expect(await names(await send(3, writer, 'tools/list'))).toEqual(baseline);
     const writerSession = await initialize(writer);
     const readerSession = await initialize(reader);
     const projectSession = await initialize(projectOnly);
     const disabledSession = await initialize(writer, 1);
     expect(await names(await send(1, writer, 'tools/list', {}, disabledSession, true))).toEqual(baseline);
-    expect(await names(await send(0, writer, 'tools/list', {}, writerSession, true))).toContain('memorix_long_term');
-    expect(await names(await send(0, reader, 'tools/list', {}, readerSession, true))).toContain('memorix_long_term');
+    expect(await names(await send(0, writer, 'tools/list', {}, writerSession, true))).toEqual([...baseline, 'memorix_long_term'].sort());
+    expect(await names(await send(0, reader, 'tools/list', {}, readerSession, true))).toEqual([...baseline, 'memorix_long_term'].sort());
     expect(await names(await send(0, projectOnly, 'tools/list', {}, projectSession, true))).not.toContain('memorix_long_term');
+    const contextWriterSession = await initialize(writer, 2);
+    const contextReaderSession = await initialize(reader, 2);
+    const contextProjectSession = await initialize(projectOnly, 2);
+    const contextAloneSession = await initialize(writer, 3);
+    expect(await names(await send(2, writer, 'tools/list', {}, contextWriterSession, true))).toEqual(contextTools);
+    expect(await names(await send(2, reader, 'tools/list', {}, contextReaderSession, true))).toEqual(contextTools);
+    expect(await names(await send(2, projectOnly, 'tools/list', {}, contextProjectSession, true))).not.toContain('memorix_personal_context');
+    expect(await names(await send(3, writer, 'tools/list', {}, contextAloneSession, true))).toEqual(baseline);
 
     const call = (credential: string, args: Record<string, unknown>, session?: string) =>
       send(0, credential, 'tools/call', { name: 'memorix_long_term', arguments: args }, session, Boolean(session));
@@ -101,15 +119,49 @@ it('exposes personal tools only with an explicit grant across modern and legacy 
     });
     await denied(await call(reader, { ...add, operationId: 'mcp-readonly-01' }));
     await denied(await call(reader, { ...add, operationId: 'mcp-readonly-02' }, readerSession));
+
+    const personalCall = (credential: string, tool: string, args: Record<string, unknown>, session?: string) =>
+      send(2, credential, 'tools/call', { name: tool, arguments: args }, session, Boolean(session));
+    const preference = await content(await personalCall(writer, 'memorix_long_term', {
+      action: 'add', operationId: 'mcp-context-01', scope: 'user', kind: 'semantic', portability: 'portable',
+      title: '周报标题', applicability: '编写周报且标题未指定时', content: '星桥42',
+    }));
+    expect(preference).toMatchObject({ ok: true, memory: { id: expect.any(String), state: 'qualified' } });
+    const task = '给本周的周报拟一个标题，简短一些。';
+    for (const [credential, session] of [[writer, undefined], [reader, contextReaderSession]] as const) {
+      const page = await content(await personalCall(credential, 'memorix_personal_context', { task }, session));
+      expect(page).toMatchObject({ ok: true, projectId: 'library/catalog', task,
+        personal: { read: true, context: true },
+        selection: { items: [expect.objectContaining({ id: preference.memory.id, summary: expect.stringContaining('星桥42') })],
+          diagnostics: { selected: 1 } } });
+    }
+    const explicitTask = '本周周报标题指定为松果，把它原样交给我。';
+    for (const session of [undefined, contextReaderSession]) {
+      const page = await content(await personalCall(reader, 'memorix_personal_context', { task: explicitTask }, session));
+      expect(page).toMatchObject({ ok: true, task: explicitTask, selection: { items: [], diagnostics: { selected: 0 } } });
+      expect(JSON.stringify(page)).not.toContain('星桥42');
+    }
+    await denied(await personalCall(projectOnly, 'memorix_personal_context', { task }));
+    await denied(await personalCall(projectOnly, 'memorix_personal_context', { task }, contextProjectSession));
     expect(revokeRemoteDevice(f.config.accessDir, f.laptop)).toBe(true);
     const revoked = await call(writer, { action: 'show', id }, writerSession);
     expect(revoked.status).toBe(403);
     await revoked.arrayBuffer();
+    const contextRevoked = await personalCall(writer, 'memorix_personal_context', { task }, contextWriterSession);
+    expect(contextRevoked.status).toBe(403);
+    await contextRevoked.arrayBuffer();
+    const modernRevoked = await personalCall(writer, 'memorix_personal_context', { task });
+    expect(modernRevoked.status).toBe(403);
+    await modernRevoked.arrayBuffer();
     expect(await content(await call(reader, { action: 'show', id }, readerSession))).toMatchObject({ ok: true, memory: { id } });
+    expect(await content(await personalCall(reader, 'memorix_personal_context', { task }, contextReaderSession)))
+      .toMatchObject({ ok: true, selection: { items: [expect.objectContaining({ id: preference.memory.id })] } });
   } finally {
     for (const server of servers) if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await enabled.close();
     await disabled.close();
+    await contextEnabled.close();
+    await contextAlone.close();
     f.cleanup();
     vi.unstubAllEnvs();
   }
