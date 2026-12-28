@@ -162,6 +162,21 @@ Only modern stateless MCP exposes `memorix_operation` to a write-authorized devi
 - Eligible active topics retain up to 50 prior bodies. Resolving or archiving clears those prior topic snapshots. The receipt reports `historyRemoved` and retention limits. Remote store cannot restore an inactive topic. The receipt cannot reconstruct removed text. Back up the test database before irreversible history changes.
 - Search reads the current SQLite state. Changed observations queue project projection work and explicit active stores also queue claim derivation. The listener runs no worker, vector backfill or model calls. Pending jobs do not indicate that downstream indexes have been rebuilt.
 
+### Check the maintenance backlog
+
+Budget space for the operation ledger and queued work as well as the observations. Each new explicit, active project observation can leave both an `observation-project` job and a `claim-derive` job pending. Edits can reuse pending jobs for that observation. Restarting this listener does not drain them.
+
+To measure growth, run this read-only query on consistent, isolated copies at successive checkpoints. Compare the counts, attempt totals and database size before increasing the trial load.
+
+```sql
+SELECT kind, status, COUNT(*) AS jobs, SUM(attempts) AS attempts
+FROM maintenance_jobs
+GROUP BY kind, status
+ORDER BY kind, status;
+```
+
+Keep other workers off the live writer database. Deleting pending rows discards unfinished work. Deleting receipts breaks idempotent retries.
+
 ## Remote business sessions
 
 For explicit project handoffs, add `--remote-sessions` to the [read-write listener](#manual-cli-writes). It requires `--remote-read-write` and the same prepared writable DELETE-mode database, private transport and per-device write grant. The CLI client also needs `"write": true` in its user profile. A read-only profile or device cannot use these session actions. The opt-in does not start a dashboard, team coordination or background synchronization.
