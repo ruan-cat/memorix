@@ -69,6 +69,8 @@ An explicit [read-write profile](REMOTE_READER.md#manual-cli-writes) adds projec
 
 With the separate [remote business session opt-in](REMOTE_READER.md#remote-business-sessions), authorized devices can share project handoffs via `session start`, `session end`, `session context` and `resume`, or the native `memorix_session` tool. The remote `memorix_session_start` tool only checks the binding.
 
+[Personal long-term records](REMOTE_READER.md#personal-long-term-memory) have a separate server switch and per-person device grant. Use `memory long-term capabilities` before requesting a personal record. A successful read does not enable automatic selection in a remote brief.
+
 Run individual commands as needed. Inspect a Markdown export with `--dry-run` before writing files. Replace example paths and identifiers with your own.
 
 ```bash

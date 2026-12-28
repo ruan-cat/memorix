@@ -60,7 +60,7 @@ Every request to the read-only `/mcp` endpoint requires a per-device bearer cred
 | `memorix_detail` | Reads 1 to 20 observation `ids` within the selected project. |
 | `memorix_history` | Reads the retained history for one observation `id`. |
 
-Tool results include `structuredContent` and text. The read-only mode does not provide stored business sessions, a dashboard, write tools or vector tools. The separate [business session opt-in](#remote-business-sessions) requires the read-write listener.
+Tool results include `structuredContent` and text. The read-only mode does not provide stored business sessions, a dashboard, write tools or vector tools. The separate [business session opt-in](#remote-business-sessions) requires the read-write listener. A separate [personal grant](#personal-long-term-memory) enables personal reads on either listener. Personal writes require the read-write listener.
 
 The listener checks device access before looking up any session. Missing credentials return HTTP 401. A revoked or replaced credential or a denied origin returns HTTP 403, even on a previously authorized connection. Check the device grant and origin before retrying.
 
@@ -195,6 +195,58 @@ Start requires an agent name. The CLI generates a session ID if omitted. A calle
 Native MCP clients call `memorix_session` with `{"action":"start","sessionId":"handoff-1","agent":"codex"}`, `{"action":"end","sessionId":"handoff-1","summary":"Run the focused test next."}`, or `{"action":"context","limit":3}`. It is separate from `memorix_session_start`, which only checks the remote binding and creates no business session. The session tool is available on the explicitly enabled listener to devices with a write grant. Its business session ID is distinct from a legacy MCP transport session ID.
 
 An end summary is a deliberate publication to other authorized devices in the same account and project. Review it before sending and include only information intended for that audience. The server filters recognized credential patterns. Keep secrets out of summaries. Local session history, transcripts, local files and pre-existing session summaries are not implicitly synchronized or imported. Existing unassociated sessions are excluded from remote context. Keep credentials private and rotate or revoke a lost device. Preserve both the database and its remote session ownership records in backups. Restoring an older snapshot can remove later handoffs and replay state.
+
+## Personal long-term memory
+
+This experimental opt-in adds an independent personal grant to an existing Git binding. Use a disposable standalone database in DELETE journal mode with the native long-term tables and at least one observation in each bound project. Keep the access registry separate. The service still runs without the client repositories. Existing project grants and the project binding's `global: false` retain their current meaning.
+
+### Verify the person at enrollment
+
+The operator must verify a stable person within the account. Assign the same pair of account and person identifiers to that person's other devices. Keep distinct people separate even when they share an account, project or display name. If the operator cannot establish a unique match, issue only a project grant. The registry maps the pair to an opaque owner. Devices, client labels, project paths and local `MEMORIX_USER_ID` values cannot select it.
+
+Use the [administrative API](#local-administration) with a new synthetic device or an intentionally rotated device. Passing the same device again replaces **all** its grants. Explicitly include any project write origins the device should retain.
+
+```js
+const issued = grantRemoteDevice(accessDir, {
+  accountId: 'alice',
+  deviceId: 'example-tablet',
+  origins: [origin],
+  personal: { personId: 'verified-person-1', access: 'read' },
+});
+await protectedHandoff(issued);
+```
+
+Use an origin registered to that account. For personal writes, change the personal grant to `access: 'write'`, enable `"write": true` in the [client profile](#manual-cli-reads) and use a write-enabled listener. Project write permissions are independent. Revoking one device leaves the owner mapping and its records available to other authorized devices. Registry administration and device credential delivery remain operator responsibilities.
+
+### Use the native command
+
+Add `--remote-personal` to a dedicated `serve-http --remote-read-only` or `serve-http --remote-read-write` listener. The CLI checks capabilities on each invocation. Try the commands below with a synthetic profile and repository. Set `MEMORY_ID` to the UUID returned by `add` before running `show`.
+
+```bash
+memorix memory long-term capabilities --cwd /path/to/repo --json
+memorix memory long-term list --cwd /path/to/repo --limit 20 --json
+memorix memory long-term add --scope user --portability portable --title "Format" --text "Start with three lines." --cwd /path/to/repo --json
+memorix memory long-term show --id "$MEMORY_ID" --cwd /path/to/repo --json
+```
+
+| Request | Behavior |
+| --- | --- |
+| `capabilities` | Returns a versioned personal binding and effective read and write permissions. Treat the binding as private. `context: false` means automatic personal selection in remote briefs is unavailable. |
+| `add` | Requires explicit `--scope user`. Portability defaults to `project-bound`. Use `portable` to allow this person to read the record in another authorized project. A tentative statement stays a candidate. The manual source is recorded by the service. |
+| `list`, `show` | The default list can include candidates. It excludes archived and superseded records unless `--all` is supplied. The limit defaults to 50 and ranges from 1 to 100. Use `durable:<uuid>` to require an eligible record. A plain UUID can show history. Reads leave access counters unchanged. |
+| `qualify`, `approve`, `archive`, `supersede` | Supply `--id` and `--reason`. Supersession also requires `--superseded-by` with an eligible record for the same user and portability. The original record and its events remain available. |
+
+For the new personal commands, `--as` supplies an optional self-reported audit label on writes. It cannot change authorization. The JSON project identifies the current request. Personal results omit raw owner IDs and source references. Local records, project observations and team memories stay outside this path. An explicit migration would require separate verification. Existing remote search, context and business session summaries do not automatically retrieve these records.
+
+### Recover a personal write
+
+After `outcome_unknown`, **repeat the original command on the same client profile**. The CLI reuses the pending operation ID across process restarts and agent changes. Alternatively, `memorix memory long-term operation --cwd /path/to/repo --json` checks the single pending receipt. With multiple pending writes, repeat the matching command or select a known `--operation-id`. A missing receipt leaves the operation pending. A mismatch in the bound user, endpoint, project or request stops automatic recovery.
+
+The CLI stores IDs and fingerprints in `~/.memorix/remote-personal-pending`. Protect that directory with the same account permissions as the profile. Keep it until the outcome is confirmed. It contains no memory bodies, reasons or device credentials. Automatic recovery needs the original profile state. A fresh device cannot infer an unknown ID. After a verified success, a new add with a fresh ID creates a new record.
+
+Native MCP clients on either protocol use `memorix_long_term` with an `action` from the table. Start with `{"action":"capabilities"}`. For `add`, send `scope`, `kind`, `portability`, `title`, `content` and a unique `operationId`. Supply the same operation ID and intent on retry. Use `{"action":"operation","operationId":"example-42"}` for an authorized lookup. A replay carries the original receipt alongside the current memory state, which may have changed.
+
+Preserve the complete memory database, enrollment records, operation receipts and the matching registry in a coordinated backup. A partial ledger fails closed. Losing both enrollment and receipt tables, or restoring a stale registry, requires operator reconciliation before accepting writes. Never infer ownership from a local owner string.
 
 ## Request contract
 
