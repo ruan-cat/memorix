@@ -28,7 +28,33 @@ describe('authorized long-term lexical matching', () => {
     expect(createAuthorizedLongTermMatcher('draft a weekly report title')(memory)).toBeDefined();
     expect(createAuthorizedLongTermMatcher('set the weekly report title to Pine')(memory)).toBeUndefined();
     expect(createAuthorizedLongTermMatcher('do not change the weekly report title, only check dates')(memory)).toBeUndefined();
+    expect(createAuthorizedLongTermMatcher('check the weekly report title, do not change the weekly report title')(memory)).toBeUndefined();
     expect(createAuthorizedLongTermMatcher('check the meeting room lights')(memory)).toBeUndefined();
+  });
+
+  it('does not apply a preference when the same subject is explicitly excluded', () => {
+    for (const task of [
+      '不要改周报标题，只检查周报标题是否存在。',
+      '只检查周报标题是否存在，不要改周报标题。',
+    ]) {
+      expect(createAuthorizedLongTermMatcher(task)(base), task).toBeUndefined();
+    }
+  });
+
+  it('keeps a matching preference when the excluded subject is unrelated', () => {
+    expect(createAuthorizedLongTermMatcher('不要改周报正文，但给本周的周报拟一个标题。')(base)).toBeDefined();
+    const task = '给本周的周报拟一个标题，不要修改会议室灯光。';
+    expect(createAuthorizedLongTermMatcher(task)(base)).toBeDefined();
+  });
+
+  it('does not apply a default if a value is explicitly supplied at the end', () => {
+    const prefix = '给本周的周报拟一个标题，';
+    for (const task of [
+      prefix + '标题指定为松果。',
+      prefix + '补充背景，'.repeat(230) + '标题指定为松果。',
+    ]) {
+      expect(createAuthorizedLongTermMatcher(task)(base), `task length ${task.length}`).toBeUndefined();
+    }
   });
 
   it('accepts only eligible user records, without changing the input', () => {

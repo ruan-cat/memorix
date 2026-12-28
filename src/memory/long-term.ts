@@ -208,7 +208,7 @@ function prepareLexicalTask(task: string) {
     const literal = exact || explicitValue || (lexical && (!han || lexical.matched.length > 1 || terms.length === 1));
     return { lexical, phrases, exact, explicitValue, suppressed, literal };
   };
-  return { positive, restricted, exclusions, han, specified, match };
+  return { positive, restricted, excluded, exclusions, han, specified, match };
 }
 
 /** Match only records whose caller has already verified authorization and provenance. */
@@ -219,6 +219,13 @@ export function createAuthorizedLongTermMatcher(task: string): (memory: LongTerm
     if (!trimmed || memory.scope !== 'user' || !isEligibleLongTermMemory(memory)) return;
     const { lexical, phrases, exact, explicitValue, suppressed, literal } = prepared.match(memory);
     if (suppressed) return;
+    // A positive request to inspect a subject does not cancel a prohibition
+    // on changing it. Require a whole title or two independent scope pairs.
+    if (prepared.restricted) {
+      const title = memory.title.normalize('NFKC').trim().toLowerCase();
+      if ((title.length >= 2 && prepared.excluded.some(action => action.includes(title))) ||
+          prepared.exclusions(memory).focusHits.size >= 2) return;
+    }
     // A supplied English value must not be replaced by a default preference.
     // This conservative remote-only check does not change local selection.
     if (/\b(?:set|name|call)\b.{0,120}\b(?:to|as)\b\s+\S+/iu.test(prepared.positive)
