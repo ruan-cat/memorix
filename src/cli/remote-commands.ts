@@ -122,13 +122,19 @@ export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
   if (refresh === 'always' || args.taskId || args.conditions || args.fallback) {
     throw new Error('Remote read-only context cannot refresh files, open a task ledger or claim a fallback budget.');
   }
+  if (profile.personalContext && task && task.length > 4096) {
+    throw new Error('Personal context accepts up to 4096 characters. Keep all task exceptions.');
+  }
   const query = task?.slice(0, 512) || '*';
   const { projectId, entries } = await reader.search(query, 'thorough', 3, !task || !normalizeMemoryBrowseQuery(query));
   const ids = entries.map(row => row.id);
   const documents = ids.length ? (await reader.detail(ids)).documents : [];
   const handoff = resume ? await (await import('./remote-session.js')).readHandoff(profile, local.gitRemote, projectId) : undefined;
+  const personal = profile.personalContext
+    ? await (await import('./remote-personal.js')).readPersonalSelection(profile, local.gitRemote, projectId, task ?? '')
+    : undefined;
   const result = projectRemoteContext({
-    project: project(projectId), documents, task, agent, refresh, handoff,
+    project: project(projectId), documents, task, agent, refresh, handoff, personal,
     elapsedMs: Date.now() - startedAt, queryTruncated: !!task && task.length > query.length,
   });
   emitResult(args.briefJson ? result.bounded : result.detailed, result.text, !!args.json || !!args.briefJson);

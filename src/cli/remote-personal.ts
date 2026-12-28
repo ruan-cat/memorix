@@ -5,6 +5,7 @@ import {
   personalDigest, personalRequest, personalResult, type PersonalMutation,
   type PersonalRequest, type PersonalResult,
 } from '../remote/personal-contract.js';
+import { personalContextInput, personalContextResult } from '../remote/personal-context-contract.js';
 import { emitResult, resolveCliGitProject } from './commands/operator-shared.js';
 import { buildPersonalRequest } from './remote-personal-args.js';
 import {
@@ -17,11 +18,43 @@ const envelope = z.object({
   jsonrpc: z.literal('2.0'), id: z.literal(1), error: z.never().optional(),
   result: z.object({ isError: z.boolean().optional(), structuredContent: personalResult }),
 });
+const contextEnvelope = envelope.extend({
+  result: z.object({ isError: z.boolean().optional(), structuredContent: personalContextResult }),
+});
 const missingTool = z.object({
   jsonrpc: z.literal('2.0'), id: z.literal(1), result: z.never().optional(),
   error: z.object({ code: z.union([z.literal(-32601), z.literal(-32602)]) }),
 });
 type Page = Extract<PersonalResult, { ok: true }>;
+
+/** Recheck the same project and personal binding before rendering a separate context response. */
+export async function readPersonalSelection(
+  profile: RemoteProfile, remote: string, projectId: string, task: string, verified?: Page['personal'],
+) {
+  if (!profile.personalContext || !personalContextInput.safeParse({ task }).success) {
+    throw new Error('Personal context requires opt-in and a task of at most 4096 characters.');
+  }
+  const invalid = () => new Error('Unverified personal context. No project-only or local fallback was used.');
+  const unsupported = () => new Error('Personal context is not available on this service.');
+  let expected = verified;
+  if (!expected) {
+    const capabilities = await postRemoteMcp(profile, remote, 'memorix_long_term', { action: 'capabilities' });
+    if (missingTool.safeParse(capabilities).success) throw unsupported();
+    const preflight = envelope.safeParse(capabilities);
+    if (!preflight.success || preflight.data.result.isError) throw invalid();
+    const page = preflight.data.result.structuredContent;
+    if (!page.ok || page.action !== 'capabilities' || page.projectId !== projectId) throw invalid();
+    expected = page.personal;
+  }
+  const response = await postRemoteMcp(profile, remote, 'memorix_personal_context', { task });
+  if (missingTool.safeParse(response).success) throw unsupported();
+  const parsed = contextEnvelope.safeParse(response);
+  if (!parsed.success || parsed.data.result.isError) throw invalid();
+  const page = parsed.data.result.structuredContent;
+  if (!page.ok || page.projectId !== projectId || page.task !== task.trim() ||
+      page.personal.binding !== expected.binding || page.personal.write !== expected.write) throw invalid();
+  return page.selection;
+}
 
 function mutation(request: PersonalRequest): request is PersonalMutation {
   return 'operationId' in request && request.action !== 'operation';
@@ -115,7 +148,18 @@ export async function runRemotePersonalCli(profile: RemoteProfile, raw: string[]
     const result = { ...page, personal: { ...page.personal, write: !!profile.write && page.personal.write } };
     emitResult({ project: { ...local.project, id: page.projectId }, ...result }, describe(result), json);
   };
-  if (request.action === 'capabilities') return output(caps);
+  if (request.action === 'capabilities') {
+    if (!profile.personalContext) return output(caps);
+    try {
+      await readPersonalSelection(profile, remote, caps.projectId, '', caps.personal);
+    } catch (error) {
+      return error instanceof RemoteAccessDenied ? denied() :
+        fail('context_unavailable', 'Personal context was requested but could not be verified.');
+    }
+    const personal = { ...caps.personal, write: !!profile.write && caps.personal.write, context: true };
+    return emitResult({ project: { ...local.project, id: caps.projectId }, ...caps, personal },
+      'Personal long-term memory ' + (personal.write ? '(read/write)' : '(read only)') + '. Personal task context enabled.', json);
+  }
   const scope = personalScope(profile.endpoint, caps.personal.binding, caps.projectId);
   let pending: PendingPersonal | undefined;
   let resumed = false;
