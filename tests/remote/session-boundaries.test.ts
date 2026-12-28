@@ -33,12 +33,20 @@ it('preserves native sessions, validates requests and orders redacted handoffs',
     expect(run(oldKey, { action: 'start', sessionId: 'shared-one', agent: 'agent-b' })).toMatchObject({ ok: false, code: 'session_conflict' });
     const newKey = grantRemoteDevice(f.config.accessDir, { ...f.laptop, origins: [f.origin], writeOrigins: [f.origin] });
     expect(run(oldKey, { action: 'end', sessionId: 'shared-one', summary: 'first summary' })).toMatchObject({ ok: false, code: 'forbidden' });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-03T00:00:00.123Z'));
     const ended = run(newKey, { action: 'end', sessionId: 'shared-one', summary: 'first summary' });
     expect(ended).toMatchObject({ ok: true, replayed: false });
     const replay = run(newKey, { action: 'end', sessionId: 'shared-one', summary: 'first summary' });
     expect(replay).toMatchObject({ ok: true, replayed: true });
     if (!ended.ok || !('session' in ended) || !replay.ok || !('session' in replay)) throw new Error('Expected completed sessions');
     expect(replay.session.endedAt).toBe(ended.session.endedAt);
+    const afterEnd = hash();
+    expect(run(newKey, { action: 'start', sessionId: 'shared-one', agent: 'agent-a' }))
+      .toMatchObject({ ok: true, replayed: true, session: ended.session });
+    expect(run(newKey, { action: 'end', sessionId: 'shared-one', summary: 'changed on retry' }))
+      .toMatchObject({ ok: false, code: 'session_conflict' });
+    expect(hash()).toBe(afterEnd);
 
     const syntheticSecret = 'ghp_' + 'x'.repeat(36);
     expect(run(newKey, { action: 'start', sessionId: 'shared-two', agent: 'agent-a' })).toMatchObject({ ok: true });
@@ -46,7 +54,8 @@ it('preserves native sessions, validates requests and orders redacted handoffs',
     const stored = query(db => db.prepare('SELECT summary FROM sessions WHERE id=?').get('shared-two'));
     expect(JSON.stringify(stored)).not.toContain(syntheticSecret);
     const context = run(newKey, { action: 'context', limit: 1 });
-    expect(context).toMatchObject({ ok: true, recent: [expect.objectContaining({ id: 'shared-two' })] });
+    expect(context).toMatchObject({ ok: true, stats: { active: 0, completed: 2, total: 2 },
+      recent: [expect.objectContaining({ id: 'shared-two', endedAt: ended.session.endedAt })] });
     expect(JSON.stringify(context)).not.toContain(syntheticSecret);
     const beforeInvalid = hash();
     for (const input of [{ action: 'context', limit: 0 }, { action: 'context', limit: 11 }, { action: 'context', extra: true }, { action: 'start', sessionId: 'bad', agent: 'a', projectId: 'archive/catalog' }]) {
@@ -56,6 +65,7 @@ it('preserves native sessions, validates requests and orders redacted handoffs',
     writeFileSync(join(f.config.dataDir, '.project-aliases.json'), JSON.stringify({ version: 1, groups: [{ canonical: 'library/catalog', aliases: ['library/catalog', 'archive/catalog'] }] }));
     expect(run(newKey, { action: 'context' })).toMatchObject({ ok: false, code: 'forbidden' });
   } finally {
+    vi.useRealTimers();
     f.cleanup();
     vi.unstubAllEnvs();
   }
