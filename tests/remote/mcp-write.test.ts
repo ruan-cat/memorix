@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { McpServer } from '@modelcontextprotocol/server';
 import { expect, it, vi } from 'vitest';
 import { createRemoteMcpHandler } from '../../src/remote/mcp-http.js';
 import { grantRemoteDevice, revokeRemoteDevice } from '../../src/remote-reader.js';
@@ -11,6 +12,7 @@ it('offers writes only to authorized modern stateless clients and rechecks grant
   const modern = createRemoteMcpHandler({ ...f.config, timeoutMs: 5000, maxSessions: 4, allowWrites: true });
   const old = createRemoteMcpHandler({ ...f.config, timeoutMs: 5000, maxSessions: 4 });
   const servers = [createServer(modern.handle), createServer(old.handle)];
+  const registrations = vi.spyOn(McpServer.prototype, 'registerTool');
   try {
     for (const server of servers) await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
@@ -90,7 +92,14 @@ it('offers writes only to authorized modern stateless clients and rechecks grant
     const denied = await invoke(0, writer, input);
     expect(denied.status).toBe(403);
     await denied.arrayBuffer();
+    expect(await names(await send(0, f.otherCredential, 'tools/list'))).toEqual(readTools);
+    // Share the compiled validator, never the callback closing over each request's grant.
+    const writes = registrations.mock.calls.filter(([name]) => name === 'memorix_operation');
+    expect(writes.length).toBeGreaterThan(1);
+    expect(new Set(writes.map(([, , handler]) => handler)).size).toBe(writes.length);
+    expect(new Set(writes.map(([, config]) => config.inputSchema)).size).toBe(1);
   } finally {
+    registrations.mockRestore();
     for (const server of servers) if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await modern.close();
     await old.close();

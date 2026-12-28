@@ -98,6 +98,10 @@ export function createRemoteMcpHandler(options: Options) {
   }
   const sweep = timeoutMs ? setInterval(expireIdle, Math.min(timeoutMs, 60_000)).unref() : undefined;
 
+  // Compiling a fresh schema per request retains a validator per call in the SDK.
+  // Share only the static input validator, never the server, handler or grant.
+  let operationSchema: ReturnType<typeof fromJsonSchema> | undefined;
+
   // The modern SDK builds one server per request. There is no project cache,
   // session, file-system binding or persistent handle in this mode.
   const modern = toNodeHandler(createMcpHandler(({ requestInfo }) => {
@@ -117,9 +121,10 @@ export function createRemoteMcpHandler(options: Options) {
           annotations: sessionTool.annotations,
         }, async (args, request) => sessionCall(options, token, origin, args, request.mcpReq.signal));
       }
+      operationSchema ??= fromJsonSchema(z.toJSONSchema(operationInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema']);
       server.registerTool('memorix_operation', {
         description: 'Store, resolve or archive project observations, or look up a committed operation by ID.',
-        inputSchema: fromJsonSchema(z.toJSONSchema(operationInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema']),
+        inputSchema: operationSchema,
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       }, async (args, request) => {
         const result = await waitForRemoteLock(request.mcpReq.signal,
