@@ -60,7 +60,7 @@ Every request to the read-only `/mcp` endpoint requires a per-device bearer cred
 | `memorix_detail` | Reads 1 to 20 observation `ids` within the selected project. |
 | `memorix_history` | Reads the retained history for one observation `id`. |
 
-Tool results include `structuredContent` and text. This mode does not provide stored business sessions, a dashboard, write tools or vector tools.
+Tool results include `structuredContent` and text. The read-only mode does not provide stored business sessions, a dashboard, write tools or vector tools. The separate [business session opt-in](#remote-business-sessions) requires the read-write listener.
 
 The listener checks device access before looking up any session. Missing credentials return HTTP 401. A revoked or replaced credential or a denied origin returns HTTP 403, even on a previously authorized connection. Check the device grant and origin before retrying.
 
@@ -88,6 +88,7 @@ memorix search --cwd /path/to/repo --query "release checklist" --json
 memorix memory search --cwd /path/to/repo --query "release" --quality thorough --limit 5 --json
 memorix memory detail --cwd /path/to/repo --ids 1,3 --json
 memorix memory detail --cwd /path/to/repo --topic-key release --json
+memorix memory history --cwd /path/to/repo --id 1 --json
 memorix context --cwd /path/to/repo "release checklist" --refresh never --brief-json
 ```
 
@@ -97,6 +98,7 @@ The CLI selects the Git root using `--cwd` (alias `--project-root`), then `MEMOR
 | --- | --- |
 | `search` and `memory search` | Return `project`, `entries` and `retrieval`. The CLI defaults to 10 results and accepts 1–50, with up to 512 query characters. Only active observations are eligible. |
 | `memory detail` | Return `project` and `documents`. Numeric IDs, `obs:ID`, same-project `obs:ID@PROJECT` and exact topic keys are supported. Batches use at most 20 unique IDs per call. A missing single observation fails. Batches omit unavailable IDs. Mini-skills and cross-project references are unsupported. |
+| `memory history` | Return `project` and retained `revisions` for one positive observation ID. An empty or unauthorized history fails. |
 | `context` | Produce a text brief, `--brief-json` or detailed `--json` from up to three eligible matches. With no task, use recent visible observations. The JSON retains the supplied task and reports whether its search query used only the first 512 characters. `--refresh auto` and `never` perform no scan. Code, session history and workflow selection are unavailable. `--agent` records the intended target only. |
 
 The CLI requests `view: "cli"` on the existing search and detail tools. The default MCP response stays compact. The CLI view adds sanitized facts and concepts, observation metadata, matching fields and a retrieval receipt. File lists, attachment URLs, embeddings and agent allowlists are excluded. Search is lexical. `fast` uses title and narrative. The default `balanced` also searches facts and concepts. `thorough` adds FTS token prefixes or bounded literal alternatives for CJK and unindexed input. No profile invokes embedding, rewrite or reranking providers. The receipt reports the selected quality and actual mode. Candidate counts cover inspected eligible hits through the first extra result.
@@ -144,13 +146,32 @@ There is no automatic switch to local storage, retry queue or background deliver
 
 ### Write scope and retention
 
-Only modern stateless MCP exposes `memorix_operation` to a write-authorized device. Its actions are `store`, `resolve`, `archive` and `lookup`. The four existing tools remain read views. The binding returned by a read tool describes its own read capabilities. Legacy sessions remain read-only.
+Only modern stateless MCP exposes `memorix_operation` to a write-authorized device. Its actions are `store`, `resolve`, `archive` and `lookup`. The four existing tools remain read views. The binding returned by a read tool describes its own read capabilities. Legacy transport omits `memorix_operation`. Both transports support the optional session tool below.
 
 - The server checks the grant and project on each request. The ledger key combines account, historical project ID and operation ID. The validated request digest includes its revision condition. The row, history, counters, projection work and metadata-only receipt commit in [one SQLite transaction](https://www.sqlite.org/lang_transaction.html). There is no receipt expiry job. A replay leaves the write generation unchanged.
 - `store` accepts project observations, an explicit topic key or the usual suggestion derived from type and title, plus entity, facts and concepts. Use a stable explicit key for later edits. Files, probes, private and team writes, actor overrides and store previews are unsupported. Revision 0 means create only. A positive `--expected-revision` checks the current body revision. Omitting it permits an update to the current eligible topic. With a fresh ID an identical normalized body is acknowledged as unchanged. A stale revision still fails. A new ID cannot protect an old retry after another edit.
 - `resolve` and `archive` accept up to 100 distinct positive IDs. A missing, private or out-of-project item rejects the whole change. The optional revision applies to each ID. `--dry-run` lists candidates and unavailable IDs without issuing a receipt or reserving an ID. Status changes keep the current body and revision. A resolved row can be archived. These commands do not physically delete the row or schedule expiry.
 - Eligible active topics retain up to 50 prior bodies. Resolving or archiving clears those prior topic snapshots. The receipt reports `historyRemoved` and retention limits. Remote store cannot restore an inactive topic. The receipt cannot reconstruct removed text. Back up the test database before irreversible history changes.
 - Search reads the current SQLite state. Changed observations queue project projection work and explicit active stores also queue claim derivation. The listener runs no worker, vector backfill or model calls. Pending jobs do not indicate that downstream indexes have been rebuilt.
+
+## Remote business sessions
+
+For explicit project handoffs, add `--remote-sessions` to the [read-write listener](#manual-cli-writes). It requires `--remote-read-write` and the same prepared writable DELETE-mode database, private transport and per-device write grant. The CLI client also needs `"write": true` in its user profile. A read-only profile or device cannot use these session actions. The opt-in does not start a dashboard, team coordination or background synchronization.
+
+```bash
+memorix serve-http --remote-read-write --remote-sessions --host 127.0.0.1 --port 3211
+memorix session start --cwd /path/to/repo --agent codex --session-id handoff-1 --json
+memorix session end --cwd /path/to/repo --session-id handoff-1 --summary "Reviewed the change. Run the focused test next." --json
+memorix session context --cwd /path/to/repo --limit 3 --json
+memorix resume --cwd /path/to/repo "focused test" --refresh never --brief-json
+memorix memory history --cwd /path/to/repo --id 42 --json
+```
+
+Start requires an agent name. The CLI generates a session ID if omitted. A caller can supply a stable ID to retry an uncertain start. End requires that ID and a nonempty summary. Only the same authorized device can end its session. Repeating the same start or end is acknowledged as a replay. Check `session.status` on retry. A completed session stays completed, so use a new ID for the next handoff. Reusing the ID with different parameters or a different summary is a conflict. Multiple devices can have active sessions without closing each other. Context lists up to 10 explicitly completed remote sessions (default 3) in the authorized account and project. A later start returns the most recent completed summary as `previousContext`. `resume` (or `context --resume`) adds that project handoff to its bounded remote brief and requires the session opt-in. History is a separate read operation for one eligible observation and remains available to read-only devices.
+
+Native MCP clients call `memorix_session` with `{"action":"start","sessionId":"handoff-1","agent":"codex"}`, `{"action":"end","sessionId":"handoff-1","summary":"Run the focused test next."}`, or `{"action":"context","limit":3}`. It is separate from `memorix_session_start`, which only checks the remote binding and creates no business session. The session tool is available on the explicitly enabled listener to devices with a write grant. Its business session ID is distinct from a legacy MCP transport session ID.
+
+An end summary is a deliberate publication to other authorized devices in the same account and project. Review it before sending and include only information intended for that audience. The server filters recognized credential patterns. Keep secrets out of summaries. Local session history, transcripts, local files and pre-existing session summaries are not implicitly synchronized or imported. Existing unassociated sessions are excluded from remote context. Keep credentials private and rotate or revoke a lost device. Preserve both the database and its remote session ownership records in backups. Restoring an older snapshot can remove later handoffs and replay state.
 
 ## Request contract
 

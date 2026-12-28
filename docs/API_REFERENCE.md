@@ -63,9 +63,11 @@ try {
 
 ## CLI recipes
 
-For a separately configured read-only service, see [manual CLI reads](REMOTE_READER.md#manual-cli-reads). The profile supports search, observation detail and a bounded context. Use the default local mode for the other recipes below.
+For a separately configured read-only service, see [manual CLI reads](REMOTE_READER.md#manual-cli-reads). The profile supports search, observation detail, retained observation history and a bounded context. Use the default local mode for the other recipes below.
 
 An explicit [read-write profile](REMOTE_READER.md#manual-cli-writes) adds project-only `memory store`, `memory resolve`, `memory archive` and `memory operation`. Use the original `--operation-id` to [recover an uncertain result](REMOTE_READER.md#recovering-an-uncertain-outcome). The local reactivation behavior described below does not apply to remote writes.
+
+With the separate [remote business session opt-in](REMOTE_READER.md#remote-business-sessions), authorized devices can share project handoffs via `session start`, `session end`, `session context` and `resume`, or the native `memorix_session` tool. The remote `memorix_session_start` tool only checks the binding.
 
 Run individual commands as needed. Inspect a Markdown export with `--dry-run` before writing files. Replace example paths and identifiers with your own.
 
