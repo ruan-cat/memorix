@@ -1,10 +1,18 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync, openReadOnly } from './database.js';
 import { normalizeRemoteOrigin, validRepositoryPath } from './origin.js';
 
 interface Device { accountId: string; deviceId: string }
+
+/** Only an administrator can attest a stable person within an account. */
+interface PersonalAccess { personId: string; access: 'read' | 'write' }
+export interface RemotePersonalGrant extends Device {
+  ownerId: string;
+  projectId: string;
+  canWrite: boolean;
+}
 
 function identifier(value: string): void {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(value)) {
@@ -89,8 +97,37 @@ export function activeDeviceDigests(directory: string, digests: string[]): Set<s
   }
 }
 
+function grantPersonalAccess(db: DatabaseSync, device: Device, personal: PersonalAccess): void {
+  identifier(personal.personId);
+  if ((personal.access !== 'read' && personal.access !== 'write') ||
+      Object.keys(personal).some(key => key !== 'personId' && key !== 'access') || 'ownerId' in device) {
+    throw new Error('Expected a verified person and a personal read or write grant');
+  }
+  // The mapping must outlive all devices, including a full reinstall. A project
+  // grant alone never creates a person or claims an existing local owner.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS personal_owners (
+      account_id TEXT NOT NULL, person_id TEXT NOT NULL, owner_id TEXT NOT NULL UNIQUE,
+      PRIMARY KEY (account_id, person_id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS personal_grants (
+      account_id TEXT NOT NULL, device_id TEXT NOT NULL, person_id TEXT NOT NULL,
+      permission TEXT NOT NULL CHECK (permission IN ('read','write')),
+      PRIMARY KEY (account_id, device_id),
+      FOREIGN KEY (account_id, device_id) REFERENCES devices(account_id, device_id) ON DELETE CASCADE,
+      FOREIGN KEY (account_id, person_id) REFERENCES personal_owners(account_id, person_id)
+    ) STRICT;
+  `);
+  db.prepare('INSERT INTO personal_owners VALUES (?, ?, ?) ON CONFLICT(account_id, person_id) DO NOTHING')
+    .run(device.accountId, personal.personId, 'remote-' + randomUUID());
+  db.prepare('INSERT INTO personal_grants VALUES (?, ?, ?, ?)')
+    .run(device.accountId, device.deviceId, personal.personId, personal.access);
+}
+
 /** Issue once or rotate a device credential, replacing its complete allowlist atomically. */
-export function grantRemoteDevice(directory: string, input: Device & { origins: readonly string[]; writeOrigins?: readonly string[] }): string {
+export function grantRemoteDevice(directory: string, input: Device & {
+  origins: readonly string[]; writeOrigins?: readonly string[]; personal?: PersonalAccess;
+}): string {
   const { accountId, deviceId } = input;
   identifier(accountId);
   identifier(deviceId);
@@ -117,6 +154,7 @@ export function grantRemoteDevice(directory: string, input: Device & { origins: 
     }
     const writeGrant = db.prepare('INSERT INTO write_grants (account_id, device_id, origin) VALUES (?, ?, ?)');
     for (const origin of writeOrigins) writeGrant.run(accountId, deviceId, origin);
+    if (input.personal !== undefined) grantPersonalAccess(db, input, input.personal);
     return credential;
   });
 }
@@ -140,6 +178,41 @@ export function withRemoteWriteGrant<T>(directory: string, credential: string, r
     if (typeof row?.account_id !== 'string' || typeof row?.project_id !== 'string' || typeof row.device_id !== 'string') return null;
     const result = apply({ accountId: row.account_id, projectId: row.project_id }, row.device_id);
     if (result && typeof (result as { then?: unknown }).then === 'function') throw new Error('Write grant callback must be synchronous');
+    return result;
+  } finally {
+    db.close();
+  }
+}
+
+/** Resolve and hold both the project binding and the independent personal grant.
+ * Return no identity for older registries or ambiguous grants. */
+export function withRemotePersonalGrant<T>(
+  directory: string, credential: string, remote: string, apply: (grant: RemotePersonalGrant) => T,
+): T | null {
+  const origin = normalizeRemoteOrigin(remote);
+  if (!origin || typeof credential !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(credential)) return null;
+  const db = openReadOnly(registryPath(directory));
+  try {
+    if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') return null;
+    db.exec('BEGIN');
+    if (db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name IN ('personal_owners','personal_grants')").get()?.n !== 2) return null;
+    const rows = db.prepare(`
+      SELECT d.account_id, d.device_id, p.project_id, o.owner_id, a.permission FROM devices d
+      JOIN grants g ON g.account_id=d.account_id AND g.device_id=d.device_id
+      JOIN projects p ON p.origin=g.origin AND p.account_id=g.account_id
+      JOIN personal_grants a ON a.account_id=d.account_id AND a.device_id=d.device_id
+      JOIN personal_owners o ON o.account_id=a.account_id AND o.person_id=a.person_id
+      WHERE d.digest=? AND g.origin=? LIMIT 2
+    `).all(deviceDigest(credential), origin);
+    const [row] = rows;
+    if (rows.length !== 1 || typeof row.account_id !== 'string' || typeof row.device_id !== 'string' ||
+        typeof row.project_id !== 'string' || typeof row.owner_id !== 'string' ||
+        !/^remote-[a-f0-9-]{36}$/.test(row.owner_id) || (row.permission !== 'read' && row.permission !== 'write')) return null;
+    const result = apply({
+      accountId: row.account_id, deviceId: row.device_id, projectId: row.project_id,
+      ownerId: row.owner_id, canWrite: row.permission === 'write',
+    });
+    if (result && typeof (result as { then?: unknown }).then === 'function') throw new Error('Personal grant callback must be synchronous');
     return result;
   } finally {
     db.close();
