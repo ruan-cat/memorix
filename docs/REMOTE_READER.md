@@ -234,6 +234,7 @@ memorix memory long-term show --id "$MEMORY_ID" --cwd /path/to/repo --json
 | `capabilities` | Returns a versioned personal binding and effective read and write permissions. Treat the binding as private. `context: false` means automatic personal selection in remote briefs is unavailable. |
 | `add` | Requires explicit `--scope user`. Portability defaults to `project-bound`. Use `portable` to allow this person to read the record in another authorized project. A tentative statement stays a candidate. The manual source is recorded by the service. |
 | `list`, `show` | The default list can include candidates. It excludes archived and superseded records unless `--all` is supplied. The limit defaults to 50 and ranges from 1 to 100. Use `durable:<uuid>` to require an eligible record. A plain UUID can show history. Reads leave access counters unchanged. |
+| `replace` | Send an eligible old `--id`, a `--reason`, and the complete new record including `--scope user` and matching portability. This commits the new version, supersession, evidence and one receipt together. Tentative updates leave the old rule unchanged. |
 | `qualify`, `approve`, `archive`, `supersede` | Supply `--id` and `--reason`. Supersession also requires `--superseded-by` with an eligible record for the same user and portability. The original record and its events remain available. |
 
 For the new personal commands, `--as` supplies an optional self-reported audit label on writes. It cannot change authorization. The JSON project identifies the current request. Personal results omit raw owner IDs and source references. Local records, project observations and team memories stay outside this path. An explicit migration would require separate verification. Project search and business session summaries remain separate. Personal context is off by default.
@@ -254,6 +255,16 @@ The read-only MCP tool `memorix_personal_context` accepts only `{"task":"..."}`.
 The service checks current enrollment, provenance, scope and lifecycle before ranking. It looks beyond the manual list page and retains up to three lexical matches. An empty task returns no personal records. User-portable records can travel to other authorized projects of the same person. Project-bound records stay in their origin project. Matches are suggestions and explicit task constraints take precedence. Read-only selection neither embeds text nor changes access counters.
 
 Compare `receipt.retrieval.durable.selected` with the rendered references in `receipt.selected` and the actual `brief`. The `delivered` count covers complete summaries. A rule whose conditions would be shortened is represented by a detail reference, counted separately in `referenceOnly` when shown. Read it with `memory long-term show --id durable:<uuid>` before applying it. The full task remains in the JSON `task` field even when the brief refers back to it. Check current state again before relying on an old brief, especially after supersession or archive.
+
+### Replace a preference without an overlap
+
+Use `replace` when a new preference should immediately take the place of an active one. A separate `add` followed by `supersede` can expose both rules until the second command succeeds. Keep using `supersede` to link two existing records.
+
+```bash
+memorix memory long-term replace --id "$MEMORY_ID" --reason "New report format" --scope user --portability portable --title "Weekly report title" --applicability "When no title is specified" --text "Use the team name." --cwd /path/to/repo --json
+```
+
+Use an experimental client and service with this action in `memorix_long_term`. Check the old record, its project access and portability first. Replacement takes all new fields, including any conditions that still apply. The response identifies the new record in `receipt.id` and the old record in `receipt.replaces`. The previous UUID remains available for historical inspection. A stale target cannot replace a newer record. Archive the active replacement to withdraw it. The original rule stays superseded.
 
 ### Recover a personal write
 
