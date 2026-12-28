@@ -10,11 +10,12 @@ import {
   ensureMcpAccept, HttpPayloadTooLargeError, isLocalHttpRequest, parseJsonBody, patchMcpResponse,
 } from '../cli/commands/http-mcp-transport.js';
 import { createMcpStartupDiscoverResult, getMcpServerInfo, MCP_MODERN_PROTOCOL_VERSION } from '../server/mcp-discovery.js';
-import { activeDeviceDigests, deviceDigest, withRemoteWriteGrant } from './access.js';
+import { activeDeviceDigests, deviceDigest, withRemotePersonalGrant, withRemoteWriteGrant } from './access.js';
 import { callRemoteTool, remoteTools } from './mcp-tools.js';
 import { waitForRemoteLock } from './lock-wait.js';
 import { operationInput } from './operation.js';
 import { normalizeRemoteOrigin } from './origin.js';
+import { personalInput } from './personal-contract.js';
 import { readRemoteProject, type RemoteReadConfig } from './reader.js';
 import { runRemoteSession, sessionInput } from './session.js';
 import { runRemoteOperation } from './write.js';
@@ -30,6 +31,24 @@ interface Options extends RemoteReadConfig {
   now?: () => number;
   allowWrites?: boolean;
   allowSessions?: boolean;
+  allowPersonal?: boolean;
+}
+
+const personalTool: Tool = {
+  name: 'memorix_long_term',
+  description: 'Personal user records only. Check capabilities first. Use list and show for reading. For add, qualify, approve, supersede or archive, keep the same operationId for retries. Use operation to verify the receipt.',
+  inputSchema: z.toJSONSchema(personalInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema'],
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+};
+
+function personalEnabled(config: Options, token: string, origin: string) {
+  return config.allowPersonal && withRemotePersonalGrant(config.accessDir, token, origin, () => true);
+}
+
+async function personalCall(config: Options, token: string, origin: string, args: unknown, signal: AbortSignal) {
+  const { runRemotePersonal } = await import('./personal.js');
+  const page = await waitForRemoteLock(signal, attempt => runRemotePersonal(config, token, origin, args, attempt));
+  return { content: [{ type: 'text' as const, text: JSON.stringify(page) }], structuredContent: { ...page }, isError: !page.ok };
 }
 
 const sessionTool: Tool = {
@@ -65,11 +84,18 @@ function fail(res: ServerResponse, status: number, message: string): void {
 // The legacy transport retains the origin. Each call supplies its own device grant.
 function legacyServer(config: Options, origin: string) {
   const server = new Server(getMcpServerInfo(), { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, (_, extra) => ({
-    tools: sessionEnabled(config, extra.authInfo?.token ?? '', origin) ? [...tools, sessionTool] : tools,
-  }));
+  server.setRequestHandler(ListToolsRequestSchema, (_, extra) => {
+    const token = extra.authInfo?.token ?? '';
+    const available = [...tools];
+    if (sessionEnabled(config, token, origin)) available.push(sessionTool);
+    if (personalEnabled(config, token, origin)) available.push(personalTool);
+    return { tools: available };
+  });
   server.setRequestHandler(CallToolRequestSchema, ({ params }, extra) => {
     const token = extra.authInfo?.token ?? '';
+    if (params.name === personalTool.name && config.allowPersonal) {
+      return personalCall(config, token, origin, params.arguments, extra.signal);
+    }
     if (params.name === sessionTool.name && config.allowSessions && config.allowWrites) {
       return sessionCall(config, token, origin, params.arguments, extra.signal);
     }
@@ -100,6 +126,7 @@ export function createRemoteMcpHandler(options: Options) {
 
   // Compiling a fresh schema per request retains a validator per call in the SDK.
   // Share only the static input validator, never the server, handler or grant.
+  let personalSchema: ReturnType<typeof fromJsonSchema> | undefined;
   let operationSchema: ReturnType<typeof fromJsonSchema> | undefined;
 
   // The modern SDK builds one server per request. There is no project cache,
@@ -113,6 +140,13 @@ export function createRemoteMcpHandler(options: Options) {
         description: tool.description, inputSchema: fromJsonSchema(tool.inputSchema),
         annotations: tool.annotations,
       }, async (args) => callRemoteTool(options, token, origin, tool.name, args));
+    }
+    if (personalEnabled(options, token, origin)) {
+      personalSchema ??= fromJsonSchema(personalTool.inputSchema);
+      server.registerTool(personalTool.name, {
+        description: personalTool.description, inputSchema: personalSchema,
+        annotations: personalTool.annotations,
+      }, async (args, request) => personalCall(options, token, origin, args, request.mcpReq.signal));
     }
     if (options.allowWrites && withRemoteWriteGrant(options.accessDir, token, origin, () => true)) {
       if (options.allowSessions) {
@@ -206,6 +240,8 @@ export function createRemoteMcpHandler(options: Options) {
     if (discover || req.headers['mcp-protocol-version'] === MCP_MODERN_PROTOCOL_VERSION ||
         req.headers['mcp-stateless'] === 'true') {
       // An explicit denial is distinguishable from a lost commit acknowledgement.
+      if (options.allowPersonal && message?.method === 'tools/call' && message.params?.name === personalTool.name &&
+          !personalEnabled(options, credential, origin)) return fail(res, 403, 'Personal access denied');
       if (message?.method === 'tools/call' && message.params?.name === sessionTool.name &&
           !sessionEnabled(options, credential, origin)) return fail(res, 403, 'Session access denied');
       if (message?.method === 'tools/call' && message.params?.name === 'memorix_operation' &&

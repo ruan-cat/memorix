@@ -185,6 +185,11 @@ export default defineCommand({
       description: 'Serve device-authorized project reads and writes on /mcp (loopback only)',
       default: false,
     },
+    'remote-personal': {
+      type: 'boolean',
+      description: 'Enable separately granted personal records on a remote listener',
+      default: false,
+    },
     'remote-sessions': {
       type: 'boolean',
       description: 'Enable remote sessions with --remote-read-write',
@@ -212,6 +217,9 @@ export default defineCommand({
     if (args['remote-read-only'] && args['remote-read-write']) {
       throw new Error('--remote-read-only and --remote-read-write cannot be used together.');
     }
+    if (args['remote-personal'] && !args['remote-read-only'] && !args['remote-read-write']) {
+      throw new Error('--remote-personal requires --remote-read-only or --remote-read-write.');
+    }
     if (args['remote-sessions'] && !args['remote-read-write']) {
       throw new Error('--remote-sessions requires --remote-read-write.');
     }
@@ -226,6 +234,7 @@ export default defineCommand({
         timeoutMs: parseSessionTimeoutMs(process.env.MEMORIX_SESSION_TIMEOUT_MS),
         maxSessions: parseMaxHttpSessions(process.env.MEMORIX_MAX_HTTP_SESSIONS),
         ...(args['remote-read-write'] ? { allowWrites: true } : {}),
+        ...(args['remote-personal'] ? { allowPersonal: true } : {}),
         ...(args['remote-sessions'] ? { allowSessions: true } : {}),
       });
     }
