@@ -20,6 +20,10 @@ const unsupported = () => new Error('Remote read-only mode or unsupported comman
 /** Use the native option definitions, but never enter their local storage handlers. */
 export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
   const [requested, ...raw] = argv;
+  if (requested === 'memory' && raw[0] === 'long-term') {
+    const { runRemotePersonalCli } = await import('./remote-personal.js');
+    return runRemotePersonalCli(profile, raw.slice(1));
+  }
   if (requested === 'session' && profile.write && !getCliInvocation().actorId) {
     const { runRemoteSessionCli } = await import('./remote-session.js');
     return runRemoteSessionCli(profile, raw);
