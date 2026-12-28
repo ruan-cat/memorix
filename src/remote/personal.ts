@@ -1,0 +1,206 @@
+import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { needsConfirmation } from '../memory/formation/evidence.js';
+import {
+  archiveLongTermInStore, canReadLongTermMemory, isEligibleLongTermMemory,
+  prepareLongTermCandidate, prepareLongTermSupersession, prepareLongTermTransition,
+} from '../memory/long-term.js';
+import { LongTermMemoryStore } from '../memory/long-term-store.js';
+import type { LongTermMemory } from '../memory/long-term-types.js';
+import { containsCredential } from '../memory/secret-filter.js';
+import { withRemotePersonalGrant, type RemotePersonalGrant } from './access.js';
+import { acceptsRemoteAliasState } from './aliases.js';
+import { DatabaseSync } from './database.js';
+import { prepareRollbackStore, remoteTransaction, RetryLock, type HttpAttempt } from './lock-wait.js';
+import { normalizeRemoteOrigin } from './origin.js';
+import {
+  personalReceipt, personalRequest, personalResult, type PersonalMutation,
+  type PersonalRequest, type PersonalResult,
+} from './personal-contract.js';
+import type { RemoteReadConfig } from './reader.js';
+
+export interface PersonalConfig extends RemoteReadConfig {
+  allowPersonal?: boolean;
+  allowWrites?: boolean;
+}
+
+type Failure = Extract<PersonalResult, { ok: false }>;
+const fail = (code: Failure['code']): Failure => ({ ok: false, code });
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+function isMutation(request: PersonalRequest): request is PersonalMutation {
+  return 'operationId' in request && request.action !== 'operation';
+}
+
+// A local owner string is never a grant. Only explicitly enrolled records may
+// cross this boundary. Keep enrollment independent of receipt retention.
+const visible = `
+  FROM long_term_memories m JOIN remote_personal_records r
+    ON r.memory_id=m.id AND r.owner_id=m.ownerId
+  WHERE r.owner_id=? AND m.scope='user' AND m.origin='manual'
+    AND (m.portability='portable' OR (m.portability='project-bound' AND m.originProjectId=?))
+    AND (SELECT COUNT(*) FROM long_term_memory_evidence e WHERE e.memoryId=m.id)=1
+    AND EXISTS (SELECT 1 FROM long_term_memory_evidence e
+      WHERE e.memoryId=m.id AND e.kind='user' AND e.relation='user-confirmed' AND e.referenceId=m.ownerId)`;
+
+function prepareLedger(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS remote_personal_records (
+      memory_id TEXT PRIMARY KEY REFERENCES long_term_memories(id) ON DELETE CASCADE,
+      owner_id TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS remote_personal_owner ON remote_personal_records(owner_id, memory_id);
+    CREATE TABLE IF NOT EXISTS remote_personal_operations (
+      owner_id TEXT NOT NULL, operation_id TEXT NOT NULL, request_hash TEXT NOT NULL,
+      device_id TEXT NOT NULL, project_id TEXT NOT NULL, result_json TEXT NOT NULL,
+      PRIMARY KEY (owner_id, operation_id)
+    ) STRICT;
+  `);
+}
+
+function view(memory: LongTermMemory, store: LongTermMemoryStore) {
+  const { id, scope, kind, portability, title, content, facts, tags, applicability,
+    origin, state, createdAt, updatedAt, supersededBy } = memory;
+  if (scope !== 'user' || origin !== 'manual') throw new Error('Unexpected personal scope');
+  const evidence = store.listEvidence(id).map(ref => {
+    if (ref.kind !== 'user' || ref.relation !== 'user-confirmed' || ref.referenceId !== memory.ownerId) {
+      throw new Error('Invalid personal source');
+    }
+    return { kind: ref.kind, relation: ref.relation, createdAt: ref.createdAt };
+  });
+  return {
+    memory: { id, scope, kind, portability, title, content, facts, tags, applicability, origin, state, createdAt, updatedAt, supersededBy },
+    evidence,
+  };
+}
+
+function add(store: LongTermMemoryStore, grant: RemotePersonalGrant, input: Extract<PersonalRequest, { action: 'add' }>) {
+  const { scope, kind, portability, title, content, facts, tags, applicability } = input;
+  const result = prepareLongTermCandidate({
+    originProjectId: grant.projectId, ownerId: grant.ownerId, scope, kind, portability,
+    title, content, facts, tags, applicability, origin: 'manual',
+    evidence: [{ kind: 'user', relation: 'user-confirmed', referenceId: grant.ownerId }],
+  })(store);
+  // Same deliberate distinction as the local manual command: a proposal
+  // remains a candidate. Never promote it just to make a later brief succeed.
+  if (needsConfirmation(result.memory.title, result.memory.content)) return result.memory;
+  return prepareLongTermTransition({
+    id: result.memory.id, automatic: true, expected: 'candidate', next: 'qualified', event: 'qualified',
+    reason: 'auto-qualified: explicit request carries its own source evidence',
+  })(store);
+}
+
+function execute(db: DatabaseSync, store: LongTermMemoryStore, grant: RemotePersonalGrant, request: PersonalRequest): PersonalResult {
+  const { ownerId, projectId } = grant;
+  const scope = [ownerId, projectId];
+  if (!db.prepare('SELECT 1 FROM observations WHERE projectId=? LIMIT 1').get(projectId)) return fail('forbidden');
+  if (db.prepare(`SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND
+    name IN ('long_term_memories','long_term_memory_evidence','long_term_memory_events')`).get()?.n !== 3) return fail('unsupported');
+  const personal = { version: 1, read: true, write: grant.canWrite, context: false, binding: digest(['personal-v1', ownerId]) } as const;
+  const ok = { ok: true, projectId, personal } as const;
+  const installed = db.prepare(`SELECT COUNT(*) n FROM sqlite_master WHERE type='table'
+    AND name IN ('remote_personal_records','remote_personal_operations')`).get()?.n;
+  // A partial restore must never turn a retry into a second write.
+  if (installed !== 0 && installed !== 2) return fail('storage_error');
+  if (request.action === 'capabilities') return { ...ok, action: request.action };
+  if (installed === 0) {
+    if (!isMutation(request)) return request.action === 'list' ? { ...ok, action: 'list', memories: [] } : fail('not_found');
+    prepareLedger(db);
+  }
+  function find(id: string) {
+    if (!db.prepare('SELECT m.id ' + visible + ' AND m.id=?').get(...scope, id)) return;
+    const item = store.get(id);
+    if (item && canReadLongTermMemory(item, { ownerId, projectId })) return item;
+  }
+
+  if (request.action === 'list') {
+    // Apply the personal and project gates before the page limit.
+    const allowed = request.all ? '' : " AND m.state NOT IN ('archived','superseded')";
+    const rows = db.prepare('SELECT m.id ' + visible + allowed + ' ORDER BY m.updatedAt DESC, m.id LIMIT ?')
+      .all(...scope, request.limit);
+    return personalResult.parse({ ...ok, action: 'list', memories: rows.map(row => view(store.get(String(row.id))!, store)) });
+  }
+  if (request.action === 'show') {
+    const item = find(request.id);
+    if (!item || (request.activeOnly && !isEligibleLongTermMemory(item))) return fail('not_found');
+    const events = store.listEvents(item.id).map(({ kind, fromState, toState, detail, createdAt }) =>
+      ({ kind, fromState, toState, detail, createdAt }));
+    return personalResult.parse({ ...ok, action: 'show', ...view(item, store), events });
+  }
+
+  const { action, operationId } = request;
+  const prior = db.prepare('SELECT request_hash, result_json FROM remote_personal_operations WHERE owner_id=? AND operation_id=?')
+    .get(ownerId, operationId);
+  if (prior) {
+    const receipt = personalReceipt.parse(JSON.parse(String(prior.result_json)));
+    const item = find(receipt.id);
+    if (!item) return fail('not_found');
+    if (receipt.operationId !== operationId) return fail('storage_error');
+    if (action === 'operation') return { ...ok, action, receipt, replayed: true };
+    if (prior.request_hash !== digest(request) || receipt.action !== action) return fail('conflict');
+    return personalResult.parse({ ...ok, action, ...view(item, store), receipt, replayed: true });
+  }
+  if (action === 'operation') return fail('not_found');
+
+  let memory: LongTermMemory;
+  if (request.action === 'add') {
+    memory = add(store, grant, request);
+    db.prepare('INSERT INTO remote_personal_records (memory_id,owner_id) VALUES (?,?)').run(memory.id, ownerId);
+  } else {
+    const current = find(request.id);
+    if (!current) return fail('not_found');
+    if (current.state === 'archived' || current.state === 'superseded') return fail('invalid_transition');
+    const { id, reason } = request;
+    if (request.action === 'archive') {
+      memory = archiveLongTermInStore(store, id, reason);
+    } else if (request.action === 'supersede') {
+      const replacement = find(request.supersededBy);
+      if (!replacement) return fail('not_found');
+      if (replacement.id === id || !isEligibleLongTermMemory(replacement) ||
+          replacement.portability !== current.portability) return fail('invalid_transition');
+      memory = prepareLongTermSupersession({ id, supersededBy: replacement.id, reason })(store);
+    } else {
+      const expected = action === 'qualify' ? 'candidate' : 'qualified';
+      const next = action === 'qualify' ? 'qualified' : 'approved';
+      if (current.state !== expected) return fail('invalid_transition');
+      memory = prepareLongTermTransition({ id, reason, expected, next, event: next })(store);
+    }
+  }
+  const receipt = personalReceipt.parse({ operationId, action, id: memory.id, state: memory.state, committedAt: memory.updatedAt });
+  db.prepare(`INSERT INTO remote_personal_operations
+    (owner_id,operation_id,request_hash,device_id,project_id,result_json) VALUES (?,?,?,?,?,?)`)
+    .run(ownerId, operationId, digest(request), grant.deviceId, projectId, JSON.stringify(receipt));
+  return personalResult.parse({ ...ok, action, ...view(memory, store), receipt, replayed: false });
+}
+
+export function runRemotePersonal(config: PersonalConfig, credential: string, remote: string, input: unknown, attempt?: HttpAttempt): PersonalResult {
+  if (!config.allowPersonal) return fail('unsupported');
+  const origin = normalizeRemoteOrigin(remote);
+  const parsed = personalRequest.safeParse(input);
+  if (!origin || !parsed.success) return fail('invalid_request');
+  const request = parsed.data;
+  if (isMutation(request) && Object.values(request).flat().some(x =>
+    typeof x === 'string' && (!x.trim() || containsCredential(x)))) return fail('invalid_request');
+  try {
+    return withRemotePersonalGrant<PersonalResult>(config.accessDir, credential, origin, grant => {
+      if (!isAbsolute(config.dataDir) || !acceptsRemoteAliasState(config.dataDir, grant.projectId, origin)) return fail('forbidden');
+      const write = !!config.allowWrites && grant.canWrite;
+      if (isMutation(request) && !write) return fail('forbidden');
+      const path = join(config.dataDir, 'memorix.db');
+      if (!lstatSync(path).isFile()) return fail('storage_error');
+      const readOnly = !isMutation(request);
+      const db = new DatabaseSync(path, { readOnly });
+      try {
+        if (!prepareRollbackStore(db, attempt)) return fail('storage_error');
+        return remoteTransaction(db, readOnly, attempt, () => LongTermMemoryStore.withTransaction(db, store =>
+          execute(db, store, { ...grant, canWrite: write }, request)));
+      } finally {
+        db.close();
+      }
+    }) ?? fail('forbidden');
+  } catch (error) {
+    if (error instanceof RetryLock) throw error;
+    return fail('storage_error');
+  }
+}
