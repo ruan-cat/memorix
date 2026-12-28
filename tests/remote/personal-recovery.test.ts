@@ -62,6 +62,39 @@ it('rolls back an add if the receipt insert fails and recovers with the same ope
   });
 });
 
+it('commits both versions, their evidence and the replacement receipt together', async () => {
+  await withFixture((f, credential) => {
+    const run = (input: unknown, token = credential) =>
+      runRemotePersonal({ ...f.config, allowPersonal: true, allowWrites: true }, token, f.origin, input);
+    const initial = run(add('change-old'));
+    if (!initial.ok || initial.action !== 'add') throw new Error('Expected synthetic memory');
+    const request = { ...add('change-together'), action: 'replace', id: initial.memory.id,
+      content: 'Keep the new format.', reason: 'New default' };
+    const other = grantRemoteDevice(f.config.accessDir, { ...f.desktop, origins: [f.origin],
+      personal: { personId: 'person-two', access: 'write' } });
+    const before = snapshot(f.config.dataDir);
+    expect(run(request, other)).toMatchObject({ ok: false, code: 'not_found' });
+    for (const change of [{ portability: 'project-bound' }, { title: 'Maybe use this format' }, { content: '待确认的方案？' }]) {
+      expect(run({ ...request, ...change })).toMatchObject({ ok: false, code: 'invalid_transition' });
+    }
+    expect(snapshot(f.config.dataDir)).toEqual(before);
+    query(f.config.dataDir, db => db.exec("CREATE TRIGGER fail_personal_replace BEFORE INSERT ON remote_personal_operations BEGIN SELECT RAISE(ABORT, 'synthetic receipt failure'); END"));
+    expect(run(request)).toMatchObject({ ok: false, code: 'storage_error' });
+    expect(snapshot(f.config.dataDir)).toEqual(before);
+    query(f.config.dataDir, db => db.exec('DROP TRIGGER fail_personal_replace'));
+    const next = run(request);
+    if (!next.ok || next.action !== 'replace') throw new Error('Expected replacement');
+    expect(next.receipt).toMatchObject({ id: next.memory.id, replaces: initial.memory.id, state: 'qualified' });
+    const after = snapshot(f.config.dataDir);
+    expect(after.operations).toHaveLength(before.operations.length + 1);
+    expect(after.events).toHaveLength(before.events.length + 3);
+    expect(run({ ...request, content: 'Different update.' })).toMatchObject({ ok: false, code: 'conflict' });
+    expect(run({ action: 'operation', operationId: request.operationId })).toMatchObject({ ok: true, receipt: next.receipt });
+    expect(run(request)).toMatchObject({ ok: true, replayed: true, receipt: next.receipt });
+    expect(snapshot(f.config.dataDir)).toEqual(after);
+  });
+});
+
 it('rolls back an archive and its events if its receipt fails, then retries once', async () => {
   await withFixture((f, credential) => {
     const run = (input: unknown) => runRemotePersonal({ ...f.config, allowPersonal: true, allowWrites: true }, credential, f.origin, input);

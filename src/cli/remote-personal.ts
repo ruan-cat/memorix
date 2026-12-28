@@ -73,7 +73,7 @@ function matches(request: PersonalRequest, page: Page, pending?: PendingPersonal
   if (!('receipt' in page) || !('operationId' in request)) return false;
   const { receipt } = page;
   if (receipt.operationId !== request.operationId || (pending && receipt.requestHash !== pending.requestHash)) return false;
-  const states = { add: ['candidate', 'qualified'], qualify: ['qualified'], approve: ['approved'],
+  const states = { add: ['candidate', 'qualified'], replace: ['qualified'], qualify: ['qualified'], approve: ['approved'],
     archive: ['archived'], supersede: ['superseded'] };
   if (!states[receipt.action].includes(receipt.state)) return false;
   if (request.action === 'operation') return true;
@@ -81,7 +81,8 @@ function matches(request: PersonalRequest, page: Page, pending?: PendingPersonal
       receipt.requestHash !== personalDigest(request) || page.memory.id !== receipt.id) return false;
   // Replays include the original receipt alongside the current record.
   if (!page.replayed && (page.memory.state !== receipt.state || page.memory.updatedAt !== receipt.committedAt)) return false;
-  if (request.action === 'add') {
+  if (request.action === 'add' || request.action === 'replace') {
+    if (request.action === 'replace' && (receipt.replaces !== request.id || receipt.id === request.id)) return false;
     return request.portability === page.memory.portability && request.kind === page.memory.kind &&
       request.title.replace(/\s+/g, ' ').trim() === page.memory.title &&
       request.content.replace(/\s+/g, ' ').trim() === page.memory.content;
@@ -118,7 +119,7 @@ export async function runRemotePersonalCli(profile: RemoteProfile, raw: string[]
   }
   const remote = local.project.gitRemote;
   if (!remote || !normalizeRemoteOrigin(remote)) return fail('invalid_project', 'A supported Git origin is required.');
-  const writing = ['add', 'qualify', 'approve', 'supersede', 'archive'].includes(String(parsed.action));
+  const writing = ['add', 'replace', 'qualify', 'approve', 'supersede', 'archive'].includes(String(parsed.action));
   const explicit = parsed.operationId !== undefined;
   if (writing && !profile.write) return fail('forbidden', 'Remote writes are disabled in this profile.');
   if (writing && local.invocation.actorId) parsed.agent = local.invocation.actorId;

@@ -37,11 +37,13 @@ export function buildPersonalRequest(raw: string[]): Record<string, unknown> {
     seen.add(name);
   }
   const action = positionals.shift() ?? 'list';
+  const creation = ['json', 'scope', 'kind', 'portability', 'text', 'title', 'facts', 'tags', 'applicability', 'operationId'];
   const allowed: Record<string, string[]> = {
     list: ['json', 'all', 'limit'],
     show: ['json', 'id'],
     capabilities: ['json'],
-    add: ['json', 'scope', 'kind', 'portability', 'text', 'title', 'facts', 'tags', 'applicability', 'operationId'],
+    add: creation,
+    replace: [...creation, 'id', 'reason'],
     qualify: ['json', 'id', 'reason', 'operationId'],
     approve: ['json', 'id', 'reason', 'operationId'],
     archive: ['json', 'id', 'reason', 'operationId'],
@@ -96,7 +98,8 @@ export function buildPersonalRequest(raw: string[]): Record<string, unknown> {
     noPositionals();
     return { action, ...operation };
   }
-  if (action === 'add') {
+  if (action === 'add' || action === 'replace') {
+    const change = action === 'replace' ? { id: required(values.id, 'id'), reason: required(values.reason, 'reason') } : {};
     if (values.text !== undefined && positionals.length) throw new Error('Provide text in exactly one form');
     const content = required(values.text ?? positionals.join(' '), 'text');
     const scope = required(values.scope, 'scope').toLowerCase();
@@ -111,7 +114,7 @@ export function buildPersonalRequest(raw: string[]): Record<string, unknown> {
       return text === undefined ? [] : text.split(',').map(item => item.trim()).filter(Boolean);
     };
     const applicability = string(values.applicability, 'applicability');
-    return { action, scope, kind, portability, content, title, facts: list(values.facts, 'facts'),
+    return { action, ...change, scope, kind, portability, content, title, facts: list(values.facts, 'facts'),
       tags: list(values.tags, 'tags'), ...(applicability === undefined ? {} : { applicability }), ...operation };
   }
   const memoryId = id();

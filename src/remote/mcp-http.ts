@@ -38,7 +38,7 @@ interface Options extends RemoteReadConfig {
 
 const personalTool: Tool = {
   name: 'memorix_long_term',
-  description: 'Personal user records only. Check capabilities first. Use list and show for reading. For add, qualify, approve, supersede or archive, keep the same operationId for retries. Use operation to verify the receipt.',
+  description: 'Personal user records only. Check capabilities first. Use list and show for reading. Use replace with an active id, complete new fields and reason to change a preference atomically. Keep the same operationId when retrying any write. Use operation to verify the receipt.',
   inputSchema: z.toJSONSchema(personalInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema'],
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 };

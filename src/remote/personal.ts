@@ -78,7 +78,7 @@ function view(memory: LongTermMemory, store: LongTermMemoryStore) {
   };
 }
 
-function add(store: LongTermMemoryStore, grant: RemotePersonalGrant, input: Extract<PersonalRequest, { action: 'add' }>) {
+function add(store: LongTermMemoryStore, grant: RemotePersonalGrant, input: Extract<PersonalRequest, { action: 'add' | 'replace' }>) {
   const { scope, kind, portability, title, content, facts, tags, applicability } = input;
   const result = prepareLongTermCandidate({
     originProjectId: grant.projectId, ownerId: grant.ownerId, scope, kind, portability,
@@ -140,9 +140,20 @@ function execute(db: DatabaseSync, store: LongTermMemoryStore, grant: RemotePers
   if (action === 'operation') return fail('not_found');
 
   let memory: LongTermMemory;
-  if (request.action === 'add') {
+  if (request.action === 'add' || request.action === 'replace') {
+    if (request.action === 'replace') {
+      const current = find(request.id);
+      if (!current) return fail('not_found');
+      if (!isEligibleLongTermMemory(current) || request.portability !== current.portability ||
+          needsConfirmation(request.title, request.content)) return fail('invalid_transition');
+    }
     memory = add(store, grant, request);
     db.prepare('INSERT INTO remote_personal_records (memory_id,owner_id) VALUES (?,?)').run(memory.id, ownerId);
+    // A failure here or in the receipt insert rolls back both versions and all
+    // evidence. A reader never observes two active versions of this change.
+    if (request.action === 'replace') {
+      prepareLongTermSupersession({ id: request.id, supersededBy: memory.id, reason: request.reason })(store);
+    }
   } else {
     const current = find(request.id);
     if (!current) return fail('not_found');
@@ -165,6 +176,7 @@ function execute(db: DatabaseSync, store: LongTermMemoryStore, grant: RemotePers
   }
   const receipt = personalReceipt.parse({
     operationId, action, id: memory.id, state: memory.state, committedAt: memory.updatedAt,
+    ...(request.action === 'replace' ? { replaces: request.id } : {}),
     requestHash: personalDigest(request), ...(request.agent ? { agent: request.agent } : {}),
   });
   db.prepare(`INSERT INTO remote_personal_operations

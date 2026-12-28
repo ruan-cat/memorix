@@ -19,7 +19,7 @@ const fields = {
 const key = { operationId: operationIdSchema };
 const audit = { agent: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}$/).optional() };
 const transition = { ...key, ...audit, id, reason: text(1000) };
-const actions = ['add', 'qualify', 'approve', 'archive', 'supersede'] as const;
+const actions = ['add', 'replace', 'qualify', 'approve', 'archive', 'supersede'] as const;
 
 // Both MCP SDKs require an object schema. The same strict per-action schema is
 // then checked in the CLI and on the server. No principal is accepted as input.
@@ -34,6 +34,7 @@ export const personalRequest = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('show'), id, activeOnly: z.boolean().default(false) }),
   z.strictObject({ action: z.literal('operation'), ...key }),
   z.strictObject({ action: z.literal('add'), ...key, ...audit, ...fields, facts: terms.default([]), tags: terms.default([]) }),
+  z.strictObject({ action: z.literal('replace'), ...transition, ...fields, facts: terms.default([]), tags: terms.default([]) }),
   z.strictObject({ action: z.enum(['qualify', 'approve', 'archive']), ...transition }),
   z.strictObject({ action: z.literal('supersede'), ...transition, supersededBy: id }),
 ]);
@@ -48,8 +49,10 @@ export function personalDigest({ agent: _hint, ...intent }: PersonalMutation): s
 
 export const personalReceipt = z.strictObject({
   ...key, ...audit, action: z.enum(actions), id, state, committedAt: z.iso.datetime(),
-  requestHash: z.string().regex(/^[a-f0-9]{64}$/),
-});
+  requestHash: z.string().regex(/^[a-f0-9]{64}$/), replaces: id.optional(),
+}).refine(receipt => receipt.action === 'replace'
+  ? !!receipt.replaces && receipt.replaces !== receipt.id && receipt.state === 'qualified'
+  : receipt.replaces === undefined);
 const entry = {
   memory: z.strictObject({
     ...fields, id, state, createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
