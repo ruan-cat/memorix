@@ -15,6 +15,7 @@ import { callRemoteTool, remoteTools } from './mcp-tools.js';
 import { operationInput } from './operation.js';
 import { normalizeRemoteOrigin } from './origin.js';
 import { readRemoteProject, type RemoteReadConfig } from './reader.js';
+import { runRemoteSession, sessionInput } from './session.js';
 import { runRemoteOperation } from './write.js';
 
 const tools: Tool[] = Object.entries(remoteTools).map(([name, { description, schema }]) => ({
@@ -27,6 +28,23 @@ interface Options extends RemoteReadConfig {
   maxSessions: number;
   now?: () => number;
   allowWrites?: boolean;
+  allowSessions?: boolean;
+}
+
+const sessionTool: Tool = {
+  name: 'memorix_session',
+  description: 'Use context to read completed project handoffs. Explicit start requires sessionId and agent. End on the original device with sessionId and a project-visible summary.',
+  inputSchema: z.toJSONSchema(sessionInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema'],
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+};
+
+function sessionEnabled(config: Options, token: string, origin: string) {
+  return config.allowWrites && config.allowSessions && withRemoteWriteGrant(config.accessDir, token, origin, () => true);
+}
+
+function sessionCall(config: Options, token: string, origin: string, args: unknown) {
+  const page = runRemoteSession(config, token, origin, args);
+  return { content: [{ type: 'text' as const, text: JSON.stringify(page) }], structuredContent: { ...page }, isError: !page.ok };
 }
 
 interface Session {
@@ -43,13 +61,19 @@ function fail(res: ServerResponse, status: number, message: string): void {
   res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message } }));
 }
 
-// Register only read operations. A legacy transport keeps the origin, never a
-// bearer credential. Its SDK supplies the current HTTP request's authInfo.
-function legacyServer(config: RemoteReadConfig, origin: string) {
+// The legacy transport retains the origin. Each call supplies its own device grant.
+function legacyServer(config: Options, origin: string) {
   const server = new Server(getMcpServerInfo(), { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
-  server.setRequestHandler(CallToolRequestSchema, ({ params }, extra) =>
-    callRemoteTool(config, extra.authInfo?.token ?? '', origin, params.name, params.arguments ?? {}));
+  server.setRequestHandler(ListToolsRequestSchema, (_, extra) => ({
+    tools: sessionEnabled(config, extra.authInfo?.token ?? '', origin) ? [...tools, sessionTool] : tools,
+  }));
+  server.setRequestHandler(CallToolRequestSchema, ({ params }, extra) => {
+    const token = extra.authInfo?.token ?? '';
+    if (params.name === sessionTool.name && config.allowSessions && config.allowWrites) {
+      return sessionCall(config, token, origin, params.arguments);
+    }
+    return callRemoteTool(config, token, origin, params.name, params.arguments ?? {});
+  });
   return server;
 }
 
@@ -86,6 +110,12 @@ export function createRemoteMcpHandler(options: Options) {
       }, async (args) => callRemoteTool(options, token, origin, tool.name, args));
     }
     if (options.allowWrites && withRemoteWriteGrant(options.accessDir, token, origin, () => true)) {
+      if (options.allowSessions) {
+        server.registerTool(sessionTool.name, {
+          description: sessionTool.description, inputSchema: fromJsonSchema(sessionTool.inputSchema),
+          annotations: sessionTool.annotations,
+        }, async args => sessionCall(options, token, origin, args));
+      }
       server.registerTool('memorix_operation', {
         description: 'Store, resolve or archive project observations, or look up a committed operation by ID.',
         inputSchema: fromJsonSchema(z.toJSONSchema(operationInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema']),
@@ -169,6 +199,8 @@ export function createRemoteMcpHandler(options: Options) {
     if (discover || req.headers['mcp-protocol-version'] === MCP_MODERN_PROTOCOL_VERSION ||
         req.headers['mcp-stateless'] === 'true') {
       // An explicit denial is distinguishable from a lost commit acknowledgement.
+      if (message?.method === 'tools/call' && message.params?.name === sessionTool.name &&
+          !sessionEnabled(options, credential, origin)) return fail(res, 403, 'Session access denied');
       if (message?.method === 'tools/call' && message.params?.name === 'memorix_operation' &&
           (!options.allowWrites || !withRemoteWriteGrant(options.accessDir, credential, origin, () => true))) {
         return fail(res, 403, 'Write access denied');

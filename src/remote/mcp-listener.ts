@@ -12,9 +12,11 @@ interface RemoteListenerOptions {
   timeoutMs: number;
   maxSessions: number;
   allowWrites?: boolean;
+  allowSessions?: boolean;
 }
 
-export async function startRemoteMcp({ host, port: rawPort, timeoutMs, maxSessions, allowWrites }: RemoteListenerOptions) {
+export async function startRemoteMcp({ host, port: rawPort, timeoutMs, maxSessions, allowWrites, allowSessions }: RemoteListenerOptions) {
+  if (allowSessions && !allowWrites) throw new Error('Remote sessions require remote writes.');
   if (!isLoopbackHost(host)) throw new Error('Remote reads require a loopback listener and protected forwarding.');
   if (process.env.MEMORIX_HTTP_AUTH_TOKEN?.trim()) {
     throw new Error('Remote reads require per-device credentials. Use a separate process without MEMORIX_HTTP_AUTH_TOKEN.');
@@ -28,7 +30,7 @@ export async function startRemoteMcp({ host, port: rawPort, timeoutMs, maxSessio
   }
   const port = parseTcpPort(rawPort, 3211);
   if (allowWrites) assertWritableSnapshot(join(dataDir, 'memorix.db'));
-  const remote = createRemoteMcpHandler({ dataDir, accessDir, timeoutMs, maxSessions, ...(allowWrites ? { allowWrites: true } : {}) });
+  const remote = createRemoteMcpHandler({ dataDir, accessDir, timeoutMs, maxSessions, ...(allowWrites ? { allowWrites: true } : {}), ...(allowSessions ? { allowSessions: true } : {}) });
   const http = createServer(remote.handle);
   try {
     await new Promise<void>((resolve, reject) => {
