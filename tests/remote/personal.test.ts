@@ -47,7 +47,7 @@ it('isolates personal records and receipts across people while preserving portab
     });
     const add = {
       action: 'add', scope: 'user', kind: 'semantic', portability: 'portable',
-      title: 'Synthetic preference', content: 'Use the compact format.', operationId: 'personal-add-01',
+      title: 'Synthetic preference', content: 'Use the compact format.', operationId: 'personal-add-01', agent: 'codex-laptop',
     };
     const created = run(writer, f.origin, add);
     expect(created).toMatchObject({ ok: true, projectId: 'library/catalog', replayed: false,
@@ -55,6 +55,8 @@ it('isolates personal records and receipts across people while preserving portab
       receipt: { operationId: add.operationId, action: 'add', id: expect.any(String), state: 'qualified' } });
     const id = created.memory.id;
     expect(created.receipt.id).toBe(id);
+    expect(created.receipt.agent).toBe('codex-laptop');
+    expect(created.receipt.requestHash).toMatch(/^[0-9a-f]{64}$/);
     expect(run(reader, f.otherOrigin, { action: 'show', id })).toMatchObject({
       ok: true, projectId: 'archive/catalog', memory: { id, content: add.content }, evidence: expect.any(Array), events: expect.any(Array),
     });
@@ -63,7 +65,7 @@ it('isolates personal records and receipts across people while preserving portab
     });
     expect(run(reader, f.origin, add)).toMatchObject({ ok: false, code: 'forbidden' });
     expect(run(writer, f.origin, add)).toMatchObject({ ok: true, replayed: true, receipt: created.receipt });
-    expect(run(otherWriter, f.origin, add)).toMatchObject({ ok: true, replayed: true, receipt: created.receipt });
+    expect(run(otherWriter, f.origin, { ...add, agent: 'claude-desktop' })).toMatchObject({ ok: true, replayed: true, receipt: created.receipt });
     expect(run(reader, f.origin, { action: 'operation', operationId: add.operationId })).toMatchObject({
       ok: true, replayed: true, receipt: created.receipt,
     });
@@ -103,6 +105,9 @@ it('isolates personal records and receipts across people while preserving portab
     expect(archived).toMatchObject({ ok: true, replayed: false, receipt: { operationId: archive.operationId, action: 'archive', id, state: 'archived' } });
     expect(run(otherWriter, f.origin, archive)).toMatchObject({ ok: true, replayed: true, receipt: archived.receipt });
     expect(run(reader, f.origin, { action: 'show', id, activeOnly: true })).toMatchObject({ ok: false });
+    expect(run(otherWriter, f.origin, { ...add, agent: 'another-agent' })).toMatchObject({
+      ok: true, replayed: true, memory: { id, state: 'archived' }, receipt: created.receipt,
+    });
     expect(count(seed)).toBe(seedCount);
     expect(count(snapshot)).toBeGreaterThan(seedCount);
   } finally {

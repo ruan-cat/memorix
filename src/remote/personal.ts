@@ -15,7 +15,7 @@ import { DatabaseSync } from './database.js';
 import { prepareRollbackStore, remoteTransaction, RetryLock, type HttpAttempt } from './lock-wait.js';
 import { normalizeRemoteOrigin } from './origin.js';
 import {
-  personalReceipt, personalRequest, personalResult, type PersonalMutation,
+  personalDigest, personalReceipt, personalRequest, personalResult, type PersonalMutation,
   type PersonalRequest, type PersonalResult,
 } from './personal-contract.js';
 import type { RemoteReadConfig } from './reader.js';
@@ -133,12 +133,12 @@ function execute(db: DatabaseSync, store: LongTermMemoryStore, grant: RemotePers
   const prior = db.prepare('SELECT request_hash, result_json FROM remote_personal_operations WHERE owner_id=? AND operation_id=?')
     .get(ownerId, operationId);
   if (prior) {
-    const receipt = personalReceipt.parse(JSON.parse(String(prior.result_json)));
+    const receipt = personalReceipt.parse({ requestHash: prior.request_hash, ...JSON.parse(String(prior.result_json)) });
     const item = find(receipt.id);
     if (!item) return fail('not_found');
-    if (receipt.operationId !== operationId) return fail('storage_error');
+    if (receipt.operationId !== operationId || receipt.requestHash !== prior.request_hash) return fail('storage_error');
     if (action === 'operation') return { ...ok, action, receipt, replayed: true };
-    if (prior.request_hash !== digest(request) || receipt.action !== action) return fail('conflict');
+    if (prior.request_hash !== personalDigest(request) || receipt.action !== action) return fail('conflict');
     return personalResult.parse({ ...ok, action, ...view(item, store), receipt, replayed: true });
   }
   if (action === 'operation') return fail('not_found');
@@ -167,10 +167,13 @@ function execute(db: DatabaseSync, store: LongTermMemoryStore, grant: RemotePers
       memory = prepareLongTermTransition({ id, reason, expected, next, event: next })(store);
     }
   }
-  const receipt = personalReceipt.parse({ operationId, action, id: memory.id, state: memory.state, committedAt: memory.updatedAt });
+  const receipt = personalReceipt.parse({
+    operationId, action, id: memory.id, state: memory.state, committedAt: memory.updatedAt,
+    requestHash: personalDigest(request), ...(request.agent ? { agent: request.agent } : {}),
+  });
   db.prepare(`INSERT INTO remote_personal_operations
     (owner_id,operation_id,request_hash,device_id,project_id,result_json) VALUES (?,?,?,?,?,?)`)
-    .run(ownerId, operationId, digest(request), grant.deviceId, projectId, JSON.stringify(receipt));
+    .run(ownerId, operationId, receipt.requestHash, grant.deviceId, projectId, JSON.stringify(receipt));
   return personalResult.parse({ ...ok, action, ...view(memory, store), receipt, replayed: false });
 }
 

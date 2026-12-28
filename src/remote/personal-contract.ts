@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod/v4';
 import {
   LONG_TERM_MEMORY_KINDS, LONG_TERM_MEMORY_PORTABILITIES, LONG_TERM_MEMORY_STATES,
@@ -16,7 +17,8 @@ const fields = {
   facts: terms, tags: terms, applicability: text(1000).optional(),
 };
 const key = { operationId: operationIdSchema };
-const transition = { ...key, id, reason: text(1000) };
+const audit = { agent: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}$/).optional() };
+const transition = { ...key, ...audit, id, reason: text(1000) };
 const actions = ['add', 'qualify', 'approve', 'archive', 'supersede'] as const;
 
 // Both MCP SDKs require an object schema. The same strict per-action schema is
@@ -31,15 +33,22 @@ export const personalRequest = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('list'), all: z.boolean().default(false), limit: z.int().min(1).max(100).default(50) }),
   z.strictObject({ action: z.literal('show'), id, activeOnly: z.boolean().default(false) }),
   z.strictObject({ action: z.literal('operation'), ...key }),
-  z.strictObject({ action: z.literal('add'), ...key, ...fields, facts: terms.default([]), tags: terms.default([]) }),
+  z.strictObject({ action: z.literal('add'), ...key, ...audit, ...fields, facts: terms.default([]), tags: terms.default([]) }),
   z.strictObject({ action: z.enum(['qualify', 'approve', 'archive']), ...transition }),
   z.strictObject({ action: z.literal('supersede'), ...transition, supersededBy: id }),
 ]);
 export type PersonalRequest = z.infer<typeof personalRequest>;
 export type PersonalMutation = Extract<PersonalRequest, { action: typeof actions[number] }>;
 
+// Hash only the validated intent. An agent label is an audit hint, never a
+// principal or a reason to change the identity of a retry.
+export function personalDigest({ agent: _hint, ...intent }: PersonalMutation): string {
+  return createHash('sha256').update(JSON.stringify(intent)).digest('hex');
+}
+
 export const personalReceipt = z.strictObject({
-  ...key, action: z.enum(actions), id, state, committedAt: z.iso.datetime(),
+  ...key, ...audit, action: z.enum(actions), id, state, committedAt: z.iso.datetime(),
+  requestHash: z.string().regex(/^[a-f0-9]{64}$/),
 });
 const entry = {
   memory: z.strictObject({
