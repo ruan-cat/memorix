@@ -144,6 +144,14 @@ Choose a unique, nonsecret `--operation-id` before sending a command that you ma
 
 There is no automatic switch to local storage, retry queue or background delivery. `--operation-id` and `--expected-revision` on memory commands require an enabled remote profile. Keep backups of the entire database including the receipt table. Restoring a snapshot that predates the write also loses its replay record.
 
+### Contention and restart
+
+Use one active write listener per prepared database. HTTP writes and explicit handoffs share a four-second lock-wait budget per request. When SQLite reports a busy lock, the listener yields to the event loop between attempts so a health check or an independent receipt lookup can make progress. Each attempt rechecks the device grant. A blocked commit can be retried only after an explicit rollback. In that case the next attempt acquires the final write lock before repeating any work. The ordinary local Git workflow and synchronous callers retain their existing behavior.
+
+This budget covers lock waiting only. It does not guarantee response latency. A successful health check does not establish that a write succeeded. Treat a missing response or storage error as uncertain and follow the [receipt lookup procedure](#recovering-an-uncertain-outcome). Do not generate a replacement operation ID for the same change.
+
+After an unexpected process exit, leave the prepared database and any adjacent rollback journal together. The write listener opens the database for recovery before it starts serving read requests. Verify an acknowledged operation and its current observation after restart. Keep a separate recoverable backup for loss of the host or volume. See [SQLite rollback journals](https://www.sqlite.org/lockingv3.html) and [atomic commit](https://www.sqlite.org/atomiccommit.html).
+
 ### Write scope and retention
 
 Only modern stateless MCP exposes `memorix_operation` to a write-authorized device. Its actions are `store`, `resolve`, `archive` and `lookup`. The four existing tools remain read views. The binding returned by a read tool describes its own read capabilities. Legacy transport omits `memorix_operation`. Both transports support the optional session tool below.
