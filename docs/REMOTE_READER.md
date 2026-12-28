@@ -236,7 +236,24 @@ memorix memory long-term show --id "$MEMORY_ID" --cwd /path/to/repo --json
 | `list`, `show` | The default list can include candidates. It excludes archived and superseded records unless `--all` is supplied. The limit defaults to 50 and ranges from 1 to 100. Use `durable:<uuid>` to require an eligible record. A plain UUID can show history. Reads leave access counters unchanged. |
 | `qualify`, `approve`, `archive`, `supersede` | Supply `--id` and `--reason`. Supersession also requires `--superseded-by` with an eligible record for the same user and portability. The original record and its events remain available. |
 
-For the new personal commands, `--as` supplies an optional self-reported audit label on writes. It cannot change authorization. The JSON project identifies the current request. Personal results omit raw owner IDs and source references. Local records, project observations and team memories stay outside this path. An explicit migration would require separate verification. Existing remote search, context and business session summaries do not automatically retrieve these records.
+For the new personal commands, `--as` supplies an optional self-reported audit label on writes. It cannot change authorization. The JSON project identifies the current request. Personal results omit raw owner IDs and source references. Local records, project observations and team memories stay outside this path. An explicit migration would require separate verification. Project search and business session summaries remain separate. Personal context is off by default.
+
+### Include personal preferences in a task brief
+
+Enable `--remote-personal --remote-personal-context` on a dedicated remote listener. A device needs both the project grant and a separate personal read grant. In the experimental CLI profile, add `"personalContext": true` to the existing enabled profile. Retain `"write": true` only when intentionally enabling writes. Older experimental CLIs may reject unknown profile fields. Remove the new field before reverting the client.
+
+```bash
+memorix memory long-term capabilities --cwd /path/to/repo --json
+memorix context --cwd /path/to/repo "Draft a weekly report title" --refresh never --brief-json
+```
+
+The CLI checks the effective capability with an empty task and reports `personal.context: true` on success. With the option enabled, `context` and an authorized `resume` request a separate selection for the complete task, verify its project and personal binding, then render it alongside project context. A missing tool, invalid response, denied access or unavailable service stops the command. A successful empty selection is valid. The personal query accepts at most 4096 UTF-16 code units. The 512-character project search limit still applies to the project query. Keep secrets out of task text.
+
+The read-only MCP tool `memorix_personal_context` accepts only `{"task":"..."}`. It is discoverable by authorized clients of either protocol when enabled on the listener. The original `memorix_long_term` v1 response keeps `context: false` for compatibility. Discover the separate tool or call it with an empty task to check support. The CLI profile controls CLI behavior only. A native MCP client decides when to call a tool. Starting an agent alone does not guarantee recall.
+
+The service checks current enrollment, provenance, scope and lifecycle before ranking. It looks beyond the manual list page and retains up to three lexical matches. An empty task returns no personal records. User-portable records can travel to other authorized projects of the same person. Project-bound records stay in their origin project. Matches are suggestions and explicit task constraints take precedence. Read-only selection neither embeds text nor changes access counters.
+
+Compare `receipt.retrieval.durable.selected` with the rendered references in `receipt.selected` and the actual `brief`. The `delivered` count covers complete summaries. A rule whose conditions would be shortened is represented by a detail reference, counted separately in `referenceOnly` when shown. Read it with `memory long-term show --id durable:<uuid>` before applying it. The full task remains in the JSON `task` field even when the brief refers back to it. Check current state again before relying on an old brief, especially after supersession or archive.
 
 ### Recover a personal write
 
