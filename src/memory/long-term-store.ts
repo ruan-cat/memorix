@@ -23,6 +23,8 @@ function arrayValue(value: unknown): string[] {
   }
 }
 
+// Share row decoding with read-only projections that apply their own scoped SQL.
+export { rowToMemory as decodeLongTermMemoryRow };
 function rowToMemory(row: any): LongTermMemory {
   return {
     id: row.id,

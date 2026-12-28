@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { countTextTokens } from '../compact/token-budget.js';
 import { needsConfirmation } from '../memory/formation/evidence.js';
 import {
-  archiveLongTermInStore, canReadLongTermMemory, isEligibleLongTermMemory,
+  archiveLongTermInStore, canReadLongTermMemory, createAuthorizedLongTermMatcher, isEligibleLongTermMemory,
   prepareLongTermCandidate, prepareLongTermSupersession, prepareLongTermTransition,
 } from '../memory/long-term.js';
-import { LongTermMemoryStore } from '../memory/long-term-store.js';
+import { LongTermMemoryStore, decodeLongTermMemoryRow } from '../memory/long-term-store.js';
 import type { LongTermMemory } from '../memory/long-term-types.js';
 import { containsCredential } from '../memory/secret-filter.js';
 import { withRemotePersonalGrant, type RemotePersonalGrant } from './access.js';
@@ -18,10 +19,12 @@ import {
   personalDigest, personalReceipt, personalRequest, personalResult, type PersonalMutation,
   type PersonalRequest, type PersonalResult,
 } from './personal-contract.js';
+import { personalContextInput, personalContextResult, type PersonalContextResult } from './personal-context-contract.js';
 import type { RemoteReadConfig } from './reader.js';
 
 export interface PersonalConfig extends RemoteReadConfig {
   allowPersonal?: boolean;
+  allowPersonalContext?: boolean;
   allowWrites?: boolean;
 }
 
@@ -91,20 +94,13 @@ function add(store: LongTermMemoryStore, grant: RemotePersonalGrant, input: Extr
   })(store);
 }
 
-function execute(db: DatabaseSync, store: LongTermMemoryStore, grant: RemotePersonalGrant, request: PersonalRequest): PersonalResult {
+function execute(db: DatabaseSync, store: LongTermMemoryStore, grant: RemotePersonalGrant, installed: boolean, request: PersonalRequest): PersonalResult {
   const { ownerId, projectId } = grant;
   const scope = [ownerId, projectId];
-  if (!db.prepare('SELECT 1 FROM observations WHERE projectId=? LIMIT 1').get(projectId)) return fail('forbidden');
-  if (db.prepare(`SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND
-    name IN ('long_term_memories','long_term_memory_evidence','long_term_memory_events')`).get()?.n !== 3) return fail('unsupported');
   const personal = { version: 1, read: true, write: grant.canWrite, context: false, binding: digest(['personal-v1', ownerId]) } as const;
   const ok = { ok: true, projectId, personal } as const;
-  const installed = db.prepare(`SELECT COUNT(*) n FROM sqlite_master WHERE type='table'
-    AND name IN ('remote_personal_records','remote_personal_operations')`).get()?.n;
-  // A partial restore must never turn a retry into a second write.
-  if (installed !== 0 && installed !== 2) return fail('storage_error');
   if (request.action === 'capabilities') return { ...ok, action: request.action };
-  if (installed === 0) {
+  if (!installed) {
     if (!isMutation(request)) return request.action === 'list' ? { ...ok, action: 'list', memories: [] } : fail('not_found');
     prepareLedger(db);
   }
@@ -185,19 +181,35 @@ export function runRemotePersonal(config: PersonalConfig, credential: string, re
   const request = parsed.data;
   if (isMutation(request) && Object.values(request).flat().some(x =>
     typeof x === 'string' && (!x.trim() || containsCredential(x)))) return fail('invalid_request');
+  return withPersonalStore<PersonalResult>(config, credential, origin, !isMutation(request), attempt,
+    (db, store, grant, installed) => execute(db, store, grant, installed, request));
+}
+
+function withPersonalStore<T extends PersonalResult | PersonalContextResult>(
+  config: PersonalConfig, credential: string, origin: string, readOnly: boolean, attempt: HttpAttempt | undefined,
+  apply: (db: DatabaseSync, store: LongTermMemoryStore, grant: RemotePersonalGrant, installed: boolean) => T,
+): T | Failure {
   try {
-    return withRemotePersonalGrant<PersonalResult>(config.accessDir, credential, origin, grant => {
+    return withRemotePersonalGrant<T | Failure>(config.accessDir, credential, origin, grant => {
       if (!isAbsolute(config.dataDir) || !acceptsRemoteAliasState(config.dataDir, grant.projectId, origin)) return fail('forbidden');
       const write = !!config.allowWrites && grant.canWrite;
-      if (isMutation(request) && !write) return fail('forbidden');
+      if (!readOnly && !write) return fail('forbidden');
       const path = join(config.dataDir, 'memorix.db');
       if (!lstatSync(path).isFile()) return fail('storage_error');
-      const readOnly = !isMutation(request);
       const db = new DatabaseSync(path, { readOnly });
       try {
         if (!prepareRollbackStore(db, attempt)) return fail('storage_error');
-        return remoteTransaction(db, readOnly, attempt, () => LongTermMemoryStore.withTransaction(db, store =>
-          execute(db, store, { ...grant, canWrite: write }, request)));
+        return remoteTransaction<T | Failure>(db, readOnly, attempt, () => LongTermMemoryStore.withTransaction(db, store => {
+          const { projectId } = grant;
+          if (!db.prepare('SELECT 1 FROM observations WHERE projectId=? LIMIT 1').get(projectId)) return fail('forbidden');
+          if (db.prepare(`SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND
+            name IN ('long_term_memories','long_term_memory_evidence','long_term_memory_events')`).get()?.n !== 3) return fail('unsupported');
+          const installed = db.prepare(`SELECT COUNT(*) n FROM sqlite_master WHERE type='table'
+            AND name IN ('remote_personal_records','remote_personal_operations')`).get()?.n;
+          // A partial restore must never turn a retry into a second write.
+          if (installed !== 0 && installed !== 2) return fail('storage_error');
+          return apply(db, store, { ...grant, canWrite: write }, installed === 2);
+        }));
       } finally {
         db.close();
       }
@@ -206,4 +218,54 @@ export function runRemotePersonal(config: PersonalConfig, credential: string, re
     if (error instanceof RetryLock) throw error;
     return fail('storage_error');
   }
+}
+
+/** A synchronous snapshot keeps the account, grant, source and lifecycle checks
+ * live through scoring. Keep only the best three entries, regardless of page age. */
+export function runRemotePersonalContext(
+  config: PersonalConfig, credential: string, remote: string, input: unknown, attempt?: HttpAttempt,
+): PersonalContextResult {
+  if (!config.allowPersonal || !config.allowPersonalContext) return fail('unsupported');
+  const origin = normalizeRemoteOrigin(remote);
+  const parsed = personalContextInput.safeParse(input);
+  if (!origin || !parsed.success || containsCredential(parsed.data.task)) return fail('invalid_request');
+  const task = parsed.data.task.trim();
+  return withPersonalStore<PersonalContextResult>(config, credential, origin, true, attempt, (db, _store, grant, installed) => {
+    const { projectId, ownerId } = grant;
+    const best: { memory: LongTermMemory; score: number; reason: string }[] = [];
+    let eligible = 0, lexical = 0;
+    if (task && installed) {
+      const match = createAuthorizedLongTermMatcher(task);
+      const rows = db.prepare('SELECT m.* ' + visible + " AND m.state IN ('qualified','approved')");
+      for (const row of rows.iterate(ownerId, projectId)) {
+        const memory = decodeLongTermMemoryRow(row);
+        if (!canReadLongTermMemory(memory, { ownerId, projectId })) continue;
+        eligible++;
+        const hit = match(memory);
+        if (!hit) continue;
+        lexical++;
+        best.push({ memory, ...hit });
+        best.sort((a, b) => b.score - a.score || b.memory.updatedAt.localeCompare(a.memory.updatedAt)
+          || a.memory.id.localeCompare(b.memory.id));
+        if (best.length > 3) best.pop();
+      }
+    }
+    const items = best.map(({ memory, reason }) => {
+      const { id, kind, scope, state, title, portability } = memory;
+      const complete = [title, memory.applicability, memory.content].filter(Boolean).join(': ');
+      // Omit the entire instruction if its conditions would be truncated.
+      const summary = complete.length <= 1600 && countTextTokens(complete) <= 96
+        ? complete : 'Read ref for the complete preference and its conditions.';
+      return { id, kind, scope, portability, state, title, summary, reason: reason.slice(0, 512) };
+    });
+    return personalContextResult.parse({
+      ok: true, projectId, task,
+      personal: { version: 1, read: true, write: grant.canWrite, context: true, binding: digest(['personal-v1', ownerId]) },
+      selection: { items, diagnostics: {
+        status: !task ? 'idle' : eligible ? 'lexical' : 'empty',
+        eligible, lexical, selected: items.length, belowThreshold: 0,
+        truncated: lexical - items.length, suppressed: eligible - lexical,
+      } },
+    });
+  });
 }
