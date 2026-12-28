@@ -19,7 +19,7 @@ import {
   personalDigest, personalReceipt, personalRequest, personalResult, type PersonalMutation,
   type PersonalRequest, type PersonalResult,
 } from './personal-contract.js';
-import { personalContextInput, personalContextResult, type PersonalContextResult } from './personal-context-contract.js';
+import { personalContextInput, personalContextResult, personalReference, type PersonalContextResult } from './personal-context-contract.js';
 import type { RemoteReadConfig } from './reader.js';
 
 export interface PersonalConfig extends RemoteReadConfig {
@@ -254,9 +254,10 @@ export function runRemotePersonalContext(
       const { id, kind, scope, state, title, portability } = memory;
       const complete = [title, memory.applicability, memory.content].filter(Boolean).join(': ');
       // Omit the entire instruction if its conditions would be truncated.
-      const summary = complete.length <= 1600 && countTextTokens(complete) <= 96
-        ? complete : 'Read ref for the complete preference and its conditions.';
-      return { id, kind, scope, portability, state, title, summary, reason: reason.slice(0, 512) };
+      const preview = complete.length <= 1600 && countTextTokens(complete) <= 96
+        ? { title, summary: complete }
+        : { title: 'Read ref', summary: personalReference, referenceOnly: true };
+      return { id, kind, scope, portability, state, ...preview, reason: reason.slice(0, 512) };
     });
     return personalContextResult.parse({
       ok: true, projectId, task,

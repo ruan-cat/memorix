@@ -51,6 +51,7 @@ it('finds old preferences past the list page, ranks at most three and preserves 
     expect(longResult).toMatchObject({ ok: true, selection: { items: [expect.objectContaining({ id: long.id })] } });
     const summary = longResult.selection.items[0].summary;
     expect(summary).toMatch(/Read ref/i);
+    expect(longResult.selection.items[0]).toMatchObject({ referenceOnly: true, title: 'Read ref' });
     expect(summary).not.toContain('立即公开通知');
     expect(summary).not.toContain('只有所有审阅完成');
     expect(write({ action: 'show', id: long.id })).toMatchObject({ ok: true, memory: { content: longBody } });
