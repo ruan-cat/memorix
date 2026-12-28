@@ -122,7 +122,7 @@ export function grantRemoteDevice(directory: string, input: Device & { origins: 
 }
 
 /** Hold the registry read lock until the synchronous write operation completes. */
-export function withRemoteWriteGrant<T>(directory: string, credential: string, remote: string, apply: (grant: { accountId: string; projectId: string }) => T): T | null {
+export function withRemoteWriteGrant<T>(directory: string, credential: string, remote: string, apply: (grant: { accountId: string; projectId: string }, deviceId: string) => T): T | null {
   const origin = normalizeRemoteOrigin(remote);
   if (!origin || typeof credential !== 'string' || !/^[a-zA-Z0-9_-]{43}$/.test(credential)) return null;
   const db = openReadOnly(registryPath(directory));
@@ -131,14 +131,14 @@ export function withRemoteWriteGrant<T>(directory: string, credential: string, r
     db.exec('BEGIN');
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='write_grants'").get()) return null;
     const row = db.prepare(`
-      SELECT p.account_id, p.project_id FROM devices d
+      SELECT p.account_id, p.project_id, d.device_id FROM devices d
       JOIN grants g ON g.account_id=d.account_id AND g.device_id=d.device_id
       JOIN write_grants w ON w.account_id=g.account_id AND w.device_id=g.device_id AND w.origin=g.origin
       JOIN projects p ON p.origin=g.origin AND p.account_id=g.account_id
       WHERE d.digest=? AND g.origin=?
     `).get(deviceDigest(credential), origin);
-    if (typeof row?.account_id !== 'string' || typeof row?.project_id !== 'string') return null;
-    const result = apply({ accountId: row.account_id, projectId: row.project_id });
+    if (typeof row?.account_id !== 'string' || typeof row?.project_id !== 'string' || typeof row.device_id !== 'string') return null;
+    const result = apply({ accountId: row.account_id, projectId: row.project_id }, row.device_id);
     if (result && typeof (result as { then?: unknown }).then === 'function') throw new Error('Write grant callback must be synchronous');
     return result;
   } finally {
