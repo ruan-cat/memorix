@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import memoryCommand from '../../src/cli/commands/memory.js';
@@ -64,6 +64,16 @@ describe('long-term memory CLI', () => {
     await resetDb();
     closeAllDatabases();
     rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each(['capabilities', 'operation'])('rejects remote-only %s before initializing local memory', async action => {
+    for (const args of [{ _: ['long-term', action] }, { _: ['long-term'], action }]) {
+      const result = await runCommand(memoryCommand, { ...args, json: true });
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(existsSync(path.join(root, 'data'))).toBe(false);
+      expect(JSON.parse(result.stderr).error).toMatch(/requires an enabled remote profile/);
+    }
   });
 
   it('can open the portable reference from an ordinary Han task in a second Git project', async () => {

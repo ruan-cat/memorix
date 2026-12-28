@@ -85,6 +85,12 @@ export default defineCommand({
       : undefined;
     const asJson = !!args.json;
 
+    // Enabled remote profiles dispatch before this local handler. A capability
+    // probe or receipt lookup must never create a local store or project trace.
+    if (longTermAction === 'capabilities' || longTermAction === 'operation') {
+      return emitError('This command requires an enabled remote profile. No local operation was performed.', asJson);
+    }
+
     try {
       const readOnlyActions = new Set(['', 'search', 'transfer', 'graph-context', 'recent', 'suggest-topic-key', 'detail', 'timeline', 'history', 'project-md', 'export-md']);
       const needsSearchIndex = action === 'search' || (action === 'detail' && args.topicKey == null) || action === 'timeline';
