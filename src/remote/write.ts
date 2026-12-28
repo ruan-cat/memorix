@@ -9,6 +9,7 @@ import type { Observation } from '../types.js';
 import { withRemoteWriteGrant } from './access.js';
 import { acceptsRemoteAliasState } from './aliases.js';
 import { DatabaseSync } from './database.js';
+import { prepareRollbackStore, remoteTransaction, RetryLock, type HttpAttempt } from './lock-wait.js';
 import {
   operationDigest, operationSchema, receiptSchema,
   type Mutation, type RemoteOperation, type RemoteOperationResult, type RemoteReceipt,
@@ -187,7 +188,7 @@ function execute(db: DatabaseSync, { accountId, projectId }: Grant, request: Rem
 
 /** A dedicated, prepared SQLite database. No local singleton, migration, embedding or worker startup. */
 export function runRemoteOperation(
-  { accessDir, dataDir }: RemoteReadConfig, credential: string, remote: string, input: unknown,
+  { accessDir, dataDir }: RemoteReadConfig, credential: string, remote: string, input: unknown, attempt?: HttpAttempt,
 ): RemoteOperationResult {
   const origin = normalizeRemoteOrigin(remote);
   const parsed = operationSchema.safeParse(input);
@@ -202,18 +203,15 @@ export function runRemoteOperation(
       const readOnly = request.action === 'lookup' || ('ids' in request && request.dryRun === true);
       const db = new DatabaseSync(path, { readOnly });
       try {
-        db.exec('PRAGMA busy_timeout=4000; PRAGMA foreign_keys=ON');
-        if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') return fail('unavailable');
-        db.exec(readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
-        const result = execute(db, grant, request);
-        db.exec(result.ok ? 'COMMIT' : 'ROLLBACK');
-        return result;
+        if (!prepareRollbackStore(db, attempt)) return fail('unavailable');
+        return remoteTransaction(db, readOnly, attempt, () => execute(db, grant, request));
       } finally {
         // SQLite rolls back an uncommitted transaction on close, including a failed COMMIT.
         db.close();
       }
     }) ?? fail('forbidden');
-  } catch {
+  } catch (error) {
+    if (error instanceof RetryLock) throw error;
     return fail('storage_error');
   }
 }

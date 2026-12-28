@@ -12,6 +12,7 @@ import {
 import { createMcpStartupDiscoverResult, getMcpServerInfo, MCP_MODERN_PROTOCOL_VERSION } from '../server/mcp-discovery.js';
 import { activeDeviceDigests, deviceDigest, withRemoteWriteGrant } from './access.js';
 import { callRemoteTool, remoteTools } from './mcp-tools.js';
+import { waitForRemoteLock } from './lock-wait.js';
 import { operationInput } from './operation.js';
 import { normalizeRemoteOrigin } from './origin.js';
 import { readRemoteProject, type RemoteReadConfig } from './reader.js';
@@ -42,8 +43,8 @@ function sessionEnabled(config: Options, token: string, origin: string) {
   return config.allowWrites && config.allowSessions && withRemoteWriteGrant(config.accessDir, token, origin, () => true);
 }
 
-function sessionCall(config: Options, token: string, origin: string, args: unknown) {
-  const page = runRemoteSession(config, token, origin, args);
+async function sessionCall(config: Options, token: string, origin: string, args: unknown, signal: AbortSignal) {
+  const page = await waitForRemoteLock(signal, attempt => runRemoteSession(config, token, origin, args, attempt));
   return { content: [{ type: 'text' as const, text: JSON.stringify(page) }], structuredContent: { ...page }, isError: !page.ok };
 }
 
@@ -70,7 +71,7 @@ function legacyServer(config: Options, origin: string) {
   server.setRequestHandler(CallToolRequestSchema, ({ params }, extra) => {
     const token = extra.authInfo?.token ?? '';
     if (params.name === sessionTool.name && config.allowSessions && config.allowWrites) {
-      return sessionCall(config, token, origin, params.arguments);
+      return sessionCall(config, token, origin, params.arguments, extra.signal);
     }
     return callRemoteTool(config, token, origin, params.name, params.arguments ?? {});
   });
@@ -114,14 +115,15 @@ export function createRemoteMcpHandler(options: Options) {
         server.registerTool(sessionTool.name, {
           description: sessionTool.description, inputSchema: fromJsonSchema(sessionTool.inputSchema),
           annotations: sessionTool.annotations,
-        }, async args => sessionCall(options, token, origin, args));
+        }, async (args, request) => sessionCall(options, token, origin, args, request.mcpReq.signal));
       }
       server.registerTool('memorix_operation', {
         description: 'Store, resolve or archive project observations, or look up a committed operation by ID.',
         inputSchema: fromJsonSchema(z.toJSONSchema(operationInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema']),
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-      }, async args => {
-        const result = runRemoteOperation(options, token, origin, args);
+      }, async (args, request) => {
+        const result = await waitForRemoteLock(request.mcpReq.signal,
+          attempt => runRemoteOperation(options, token, origin, args, attempt));
         return {
           content: [{ type: 'text' as const, text: JSON.stringify(result) }],
           structuredContent: { ...result }, isError: !result.ok,

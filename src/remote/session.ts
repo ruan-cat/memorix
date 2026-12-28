@@ -5,6 +5,7 @@ import { containsCredential, sanitizeCredentials } from '../memory/secret-filter
 import { withRemoteWriteGrant } from './access.js';
 import { acceptsRemoteAliasState } from './aliases.js';
 import { DatabaseSync } from './database.js';
+import { prepareRollbackStore, remoteTransaction, RetryLock, type HttpAttempt } from './lock-wait.js';
 import { normalizeRemoteOrigin, validRepositoryPath } from './origin.js';
 import type { RemoteReadConfig } from './reader.js';
 
@@ -119,7 +120,7 @@ function execute(db: DatabaseSync, scope: Scope, request: Request): Result {
 
 /** Business handoffs survive HTTP disconnects. No local singleton, team membership or embedding work. */
 export function runRemoteSession(
-  { dataDir, accessDir }: RemoteReadConfig, credential: string, remote: string, input: unknown,
+  { dataDir, accessDir }: RemoteReadConfig, credential: string, remote: string, input: unknown, attempt?: HttpAttempt,
 ): Result {
   const origin = normalizeRemoteOrigin(remote);
   const request = sessionRequest.safeParse(input);
@@ -132,17 +133,15 @@ export function runRemoteSession(
       const readOnly = request.data.action === 'context';
       const db = new DatabaseSync(file, { readOnly });
       try {
-        db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000');
-        if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') return fail('storage_error');
-        db.exec(readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
-        const result = sessionResult.parse(execute(db, { ...grant, deviceId }, request.data));
-        db.exec(result.ok ? 'COMMIT' : 'ROLLBACK');
-        return result;
+        if (!prepareRollbackStore(db, attempt)) return fail('storage_error');
+        return remoteTransaction(db, readOnly, attempt, () =>
+          sessionResult.parse(execute(db, { ...grant, deviceId }, request.data)));
       } finally {
         db.close();
       }
     }) ?? fail('forbidden');
-  } catch {
+  } catch (error) {
+    if (error instanceof RetryLock) throw error;
     return fail('storage_error');
   }
 }
