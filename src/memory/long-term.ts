@@ -601,6 +601,14 @@ async function createLongTermMemoryWithDataDir(input: CreateLongTermMemoryCandid
   memory: LongTermMemory;
   evidence: LongTermMemoryEvidence[];
 }> {
+  const write = prepareLongTermCandidate(input);
+  const store = await createStore(input.dataDir);
+  return store.transaction(() => write(store));
+}
+
+/** Validate before opening the local store. A caller with its own transaction
+ * can apply the same candidate, evidence and audit writes on that connection. */
+export function prepareLongTermCandidate(input: Omit<CreateLongTermMemoryCandidateInput, 'dataDir'>) {
   assertScope(input.scope);
   assertKind(input.kind);
   const portability = input.portability ?? 'project-bound';
@@ -627,8 +635,7 @@ async function createLongTermMemoryWithDataDir(input: CreateLongTermMemoryCandid
     updatedAt: now,
     accessCount: 0,
   };
-  const store = await createStore(input.dataDir);
-  return store.transaction(() => {
+  return (store: LongTermMemoryStore) => {
     if (!currentDurableSources(store, memory, evidenceInputs, input)) throw new DurableSourceUnavailable();
     const prior = existingDerivation(store, memory, evidenceInputs, input);
     if (prior) return { created: false, memory: prior, evidence: store.listEvidence(prior.id) };
@@ -642,24 +649,30 @@ async function createLongTermMemoryWithDataDir(input: CreateLongTermMemoryCandid
       createdAt: now,
     });
     return { created: true, memory, evidence: written };
-  });
+  };
 }
 
 function transitionDetail(value: string): string {
   return compactText(value, 'transition reason', 1_000);
 }
 
-async function transitionMemory(input: DurableSourceContext & {
-  dataDir: string;
+interface TransitionInput extends DurableSourceContext {
   id: string;
   automatic?: boolean;
   expected: 'candidate' | 'qualified';
   next: 'qualified' | 'approved';
   event: 'qualified' | 'approved';
   reason: string;
-}): Promise<LongTermMemory> {
+}
+
+async function transitionMemory(input: TransitionInput & { dataDir: string }): Promise<LongTermMemory> {
+  const change = prepareLongTermTransition(input);
   const store = await createStore(input.dataDir);
-  return store.transaction(() => {
+  return store.transaction(() => change(store));
+}
+
+export function prepareLongTermTransition(input: TransitionInput) {
+  return (store: LongTermMemoryStore) => {
     const current = store.get(input.id);
     if (!current) throw new Error('Long-term memory was not found.');
     if (input.automatic && needsConfirmation(current.title, current.content)) {
@@ -688,7 +701,7 @@ async function transitionMemory(input: DurableSourceContext & {
       createdAt: now,
     });
     return next;
-  });
+  };
 }
 
 export async function qualifyLongTermMemory(input: DurableSourceContext & { dataDir: string; id: string; reason: string }): Promise<LongTermMemory> {
@@ -701,14 +714,16 @@ export async function approveLongTermMemory(input: DurableSourceContext & { data
 
 export async function archiveLongTermMemory(input: { dataDir: string; id: string; reason: string }): Promise<LongTermMemory> {
   const store = await createStore(input.dataDir);
-  return store.transaction(() => {
-    const current = store.get(input.id);
-    if (!current) throw new Error('Long-term memory was not found.');
-    if (current.state === 'archived' || current.state === 'superseded') {
-      throw new Error('Long-term memory is already inactive.');
-    }
-    return archiveRecord(store, current, input.reason);
-  });
+  return store.transaction(() => archiveLongTermInStore(store, input.id, input.reason));
+}
+
+export function archiveLongTermInStore(store: LongTermMemoryStore, id: string, reason: string): LongTermMemory {
+  const current = store.get(id);
+  if (!current) throw new Error('Long-term memory was not found.');
+  if (current.state === 'archived' || current.state === 'superseded') {
+    throw new Error('Long-term memory is already inactive.');
+  }
+  return archiveRecord(store, current, reason);
 }
 
 function archiveRecord(store: LongTermMemoryStore, current: LongTermMemory, reason: string): LongTermMemory {
@@ -758,7 +773,12 @@ export async function supersedeLongTermMemory(input: DurableSourceContext & {
   reason: string;
 }): Promise<LongTermMemory> {
   const store = await createStore(input.dataDir);
-  return store.transaction(() => {
+  const change = prepareLongTermSupersession(input);
+  return store.transaction(() => change(store));
+}
+
+export function prepareLongTermSupersession(input: DurableSourceContext & { id: string; supersededBy: string; reason: string }) {
+  return (store: LongTermMemoryStore) => {
     const current = store.get(input.id);
     if (!current) throw new Error('Long-term memory was not found.');
     if (current.state === 'archived' || current.state === 'superseded') {
@@ -798,7 +818,7 @@ export async function supersedeLongTermMemory(input: DurableSourceContext & {
       createdAt: now,
     });
     return next;
-  });
+  };
 }
 
 /**
