@@ -15,11 +15,16 @@ import { projectRemoteContext } from './remote-context.js';
 import type { RemoteProfile } from './remote-profile.js';
 import { createRemoteCliReader } from './remote-transport.js';
 
-const unsupported = () => new Error('Remote read-only mode supports search, memory detail and context only. No local operation was performed.');
+const unsupported = () => new Error('Remote read-only mode or unsupported command. No local operation was performed.');
 
 /** Use the native option definitions, but never enter their local storage handlers. */
 export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
-  const [command, ...raw] = argv;
+  const [requested, ...raw] = argv;
+  if (requested === 'session' && profile.write && !getCliInvocation().actorId) {
+    const { runRemoteSessionCli } = await import('./remote-session.js');
+    return runRemoteSessionCli(profile, raw);
+  }
+  const command = requested === 'resume' ? 'context' : requested;
   if (!['search', 'memory', 'context'].includes(command) || getCliInvocation().actorId) throw unsupported();
   const definition = command === 'context' ? contextCommand.args : memoryCommand.args;
   const options = (typeof definition === 'function' ? await definition() : await definition) ?? {};
@@ -36,7 +41,7 @@ export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
     const { runRemoteWrite } = await import('./remote-write.js');
     return runRemoteWrite(profile, action, args, positional);
   }
-  if (!(action === 'search' || (command === 'memory' && action === 'detail') || command === 'context')) throw unsupported();
+  if (!(action === 'search' || (command === 'memory' && (action === 'detail' || action === 'history')) || command === 'context')) throw unsupported();
   if (args.scope && args.scope !== 'project') throw unsupported();
   const { project: local } = resolveCliGitProject();
   if (!local.gitRemote) throw new Error('Remote reads require a Git repository with an origin.');
@@ -56,6 +61,19 @@ export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
     const normalized = normalizeMemoryBrowseQuery(query);
     const { projectId, entries, retrieval } = await reader.search(query, quality, limit, !normalized);
     emitResult({ project: project(projectId), entries, retrieval }, formatIndexTable(entries, normalized, false, 'cli'), !!args.json);
+    return;
+  }
+
+  if (action === 'history') {
+    const id = args.id ?? positional[0];
+    if (args.ids || args.topicKey || (args.id != null && positional.length) || positional.length > 1 ||
+        typeof id !== 'string' || !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) {
+      throw new Error('Remote history requires one positive observation ID.');
+    }
+    const { projectId, revisions } = await reader.history(Number(id));
+    if (!revisions.length) throw new Error('No readable remote history for this observation.');
+    emitResult({ project: project(projectId), revisions },
+      revisions.map(row => `- r${row.revision} ${row.title}: ${row.narrative}`).join('\n'), !!args.json);
     return;
   }
 
@@ -95,15 +113,18 @@ export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
   const task = asStringArg(args.task) || asStringArg(args.input);
   const refresh = coerceRefreshMode(lastStringArg(args.refresh));
   const agent = coerceAgentTarget(lastStringArg(args.agent));
-  if (refresh === 'always' || args.taskId || args.conditions || args.resume || args.fallback) {
+  const resume = requested === 'resume' || args.resume;
+  if (resume && !profile.write) throw unsupported();
+  if (refresh === 'always' || args.taskId || args.conditions || args.fallback) {
     throw new Error('Remote read-only context cannot refresh files, open a task ledger or claim a fallback budget.');
   }
   const query = task?.slice(0, 512) || '*';
   const { projectId, entries } = await reader.search(query, 'thorough', 3, !task || !normalizeMemoryBrowseQuery(query));
   const ids = entries.map(row => row.id);
   const documents = ids.length ? (await reader.detail(ids)).documents : [];
+  const handoff = resume ? await (await import('./remote-session.js')).readHandoff(profile, local.gitRemote, projectId) : undefined;
   const result = projectRemoteContext({
-    project: project(projectId), documents, task, agent, refresh,
+    project: project(projectId), documents, task, agent, refresh, handoff,
     elapsedMs: Date.now() - startedAt, queryTruncated: !!task && task.length > query.length,
   });
   emitResult(args.briefJson ? result.bounded : result.detailed, result.text, !!args.json || !!args.briefJson);

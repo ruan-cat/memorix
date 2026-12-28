@@ -95,6 +95,21 @@ export function createRemoteCliReader(profile: RemoteProfile, remote: string) {
   }
 
   return {
+    async history(observationId: number) {
+      const history = z.object({
+        jsonrpc: z.literal('2.0'), id: z.literal(1), error: z.never().optional(),
+        result: z.object({ isError: z.literal(false).optional(), structuredContent: z.object({
+          ok: z.literal(true), binding,
+          data: z.array(z.object({ id: z.literal(observationId), revision: id, title: text, narrative: text })),
+        }) }),
+      });
+      const response = history.safeParse(await postRemoteMcp(profile, remote, 'memorix_history', { id: observationId }));
+      if (!response.success) throw invalid();
+      const page = response.data.result.structuredContent;
+      projectId ??= page.binding.projectId;
+      if (projectId !== page.binding.projectId || page.data.some((row, i) => i && row.revision <= page.data[i - 1].revision)) throw invalid();
+      return { projectId, revisions: page.data.map(({ id, ...row }) => ({ observationId: id, ...row })) };
+    },
     async search(query: string, quality: RetrievalQuality, limit: number, browse = false) {
       const { projectId, page } = await call('memorix_search', { query, quality, limit, browse, scope: 'project' });
       const rows = entries.safeParse(page.data);

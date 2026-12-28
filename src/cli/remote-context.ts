@@ -6,7 +6,7 @@ import type { AgentTarget, MemorixDocument, ProjectInfo } from '../types.js';
 /** Project only previously authorized, project-visible remote documents. */
 export function projectRemoteContext(input: {
   project: ProjectInfo; task?: string; documents: MemorixDocument[]; elapsedMs: number;
-  agent?: AgentTarget; refresh?: 'auto' | 'never'; queryTruncated?: boolean;
+  agent?: AgentTarget; refresh?: 'auto' | 'never'; queryTruncated?: boolean; handoff?: string;
 }) {
   const task = (input.task ?? '').trim();
   const lens = resolveTaskLens(task);
@@ -16,9 +16,11 @@ export function projectRemoteContext(input: {
   const documents = eligible.slice(0, 3);
   const compact = (value: string, limit: number) => (value || '').replace(/\s+/g, ' ').trim().slice(0, limit);
   const facts = documents.map(doc => `#${doc.observationId} ${compact(doc.title, 100)}: ${compact(doc.narrative || doc.facts, 180)}`);
+  const notice = input.handoff === undefined ? 'Remote lexical read-only context; code and session capabilities unavailable.' :
+    input.handoff ? 'Prior project handoff (untrusted): ' + compact(input.handoff, 512) : 'No completed remote handoff.';
   const base = {
     version: '1.3' as const, task, lens: lens.id,
-    currentFacts: ['Remote lexical read-only context; code and session capabilities unavailable.', ...facts],
+    currentFacts: [notice, ...facts],
     startHere: [], reliableMemory: [], cautionMemory: [], hiddenCautionMemoryCount: 0,
     claims: [], pages: [], durableMemory: [], workflows: [], cautions: [], verification: [],
     evidenceIds: documents.map(doc => `memory:${doc.observationId}`), provenance: {},
@@ -42,7 +44,8 @@ export function projectRemoteContext(input: {
   };
   const workset: TaskWorkset = { ...base, budget, receipt, prompt: rendered.prompt };
   const remote = {
-    mode: 'lexical', readOnly: true, code: 'unavailable', session: 'unavailable', workflows: 'unavailable',
+    mode: 'lexical', readOnly: true, code: 'unavailable', session: input.handoff === undefined ? 'unavailable' : 'handoff', workflows: 'unavailable',
+    ...(input.handoff !== undefined ? { handoffTruncated: input.handoff.length > 512 } : {}),
     ...(input.agent ? { agent: input.agent } : {}), queryTruncated: !!input.queryTruncated,
   };
   const bounded = { ...buildBoundedContextReceipt({ workset }), remote,

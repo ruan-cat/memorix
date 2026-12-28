@@ -52,6 +52,10 @@ const GUIDES: Record<string, CliCommandGuide> = {
       'memorix session end --session-id <id> [--summary "..."]',
       'memorix session context [--limit 3]',
     ],
+    notes: [
+      'Remote handoffs require a write-enabled profile and --remote-read-write --remote-sessions. Start with --agent, then end with --session-id and a project-visible --summary on the same device.',
+      'A fresh agent can read completed handoffs using session context or resume --refresh never --brief-json. Remote sessions do not join a team or close other sessions.',
+    ],
   },
   context: {
     summary: 'Build the bounded task Workset used to resume or begin real work.',

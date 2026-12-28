@@ -38,6 +38,13 @@ describe('CLI command guide', () => {
     expect(guide).toContain('project-wide');
   });
 
+  it('explains opt-in project handoff recovery', () => {
+    const guide = renderCliGuide('session');
+    expect(guide).toContain('--remote-read-write --remote-sessions');
+    expect(guide).toContain('resume --refresh never --brief-json');
+    expect(guide).toContain('same device');
+  });
+
   it('keeps checkpoint guide actions aligned with the checkpoint command', () => {
     const guide = renderCliGuide('checkpoint');
     expect(guide).toContain('memorix checkpoint list');
