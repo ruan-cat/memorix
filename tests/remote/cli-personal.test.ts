@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { runRemoteCli } from '../../src/cli/remote-commands.js';
 import { personalDigest, personalRequest, type PersonalMutation } from '../../src/remote/personal-contract.js';
 import * as transport from '../../src/cli/remote-transport.js';
@@ -29,9 +29,9 @@ describe('remote personal CLI', () => {
   let root: string;
   let home: string;
   let originalExitCode: typeof process.exitCode;
-  let send: ReturnType<typeof vi.spyOn>;
-  let log: ReturnType<typeof vi.spyOn>;
-  let error: ReturnType<typeof vi.spyOn>;
+  let send: MockInstance<typeof transport.postRemoteMcp>;
+  let log: MockInstance<typeof console.log>;
+  let error: MockInstance<typeof console.error>;
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'mx-personal-cli-'));
