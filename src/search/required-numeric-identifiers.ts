@@ -98,7 +98,9 @@ export function requestsNumericPair(query: string, ids: string[]): boolean {
   const text = query.normalize('NFKC').toLowerCase();
   if (quoted.test(text) || contains(text, ['或者', '还是', '如果', '假如', '假设'])) return false;
   const joint = contains(text, ['一起', '一并', '各自', '分别', '都要', '也要', '也给']);
-  if (!joint && contains(text, ['只查', '只看', '只问', '只要'])) return false;
+  // "别只看" rejects a restriction. It still needs a positive pair cue below.
+  const restricted = text.replaceAll('别只', '').replaceAll('不要只', '');
+  if (!joint && contains(restricted, ['只查', '只看', '只问', '只要'])) return false;
   const pairActions = ['比较', '对比', '分别', '一起', '都', '比'];
   if (pairActions.some(action => text.split(action).slice(0, -1).some(prefix =>
     modifiedAction(prefix.trimEnd() + action, negatives, [action])))) return false;

@@ -228,6 +228,9 @@ describe('explicit exact observation title', () => {
     expect(await lookup('task38 和 task49 都不用查')).toEqual([]);
     expect(await lookup('task38 隔多久，task49 又是多少？')).toHaveLength(2);
     expect(await lookup('别只查 task38，task49 的间隔也要')).toHaveLength(2);
+    expect(await lookup('task38 和 task49 的间隔，别只看其中一项，都是多少？')).toHaveLength(2);
+    expect(await lookup('task38 和 task49，别只看其中一项')).toEqual([]);
+    expect(await lookup('只看 task38，task49 的间隔，都是事故线索')).toEqual([]);
     expect(await lookup('只要 task38 和 task49 各自的间隔')).toHaveLength(2);
     expect(await lookup('只问 task38，task49 是多久不重要')).toEqual([]);
     expect(await lookup('task38 和 task49 的重试间隔，只查前者')).toMatchObject([{ id: 1 }]);
