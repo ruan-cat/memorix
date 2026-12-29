@@ -22,13 +22,15 @@ const options = z.strictObject({
   projectId: z.string().refine(validRepositoryPath), origin: z.string().max(1024),
   apply: z.boolean().default(false),
   limit: integer(100).default(8), budgetMs: integer(250).default(40),
+  quietMs: z.number().int().min(0).max(1000).default(0),
   retainCompleted: z.number().int().min(0).max(100_000).optional(),
   minFreeMiB: integer(1_000_000_000).default(512), maxDatabaseMiB: integer(1_000_000_000).default(1024),
 });
 type Options = z.output<typeof options>;
 type Connection = ReturnType<typeof createDatabase>;
 type Job = { id: string; kind: 'observation-project' | 'claim-derive'; payload_json: string;
-  dedupe_key: string; attempts: number; max_attempts: number; rerun_requested: number; status: string };
+  dedupe_key: string; attempts: number; max_attempts: number; rerun_requested: number; status: string;
+  created_at: number; updated_at: number };
 const supported = "kind IN ('observation-project','claim-derive')";
 const unfinished = "status IN ('pending','retry','running')";
 const payload = z.strictObject({ observationId: z.number().int().positive().safe() });
@@ -68,7 +70,7 @@ function processor(db: Connection, arg: Options) {
   const claims = new ClaimStore(db);
   const graph = new CodeGraphStore(db, dataDir);
   const next = db.prepare(`
-    SELECT id, kind, dedupe_key, payload_json, attempts, max_attempts, rerun_requested, status
+    SELECT id, kind, dedupe_key, payload_json, attempts, max_attempts, rerun_requested, status, created_at, updated_at
     FROM maintenance_jobs WHERE project_id = ? AND ${supported} AND (
       (status IN ('pending','retry') AND run_after <= ?) OR
       (status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?)
@@ -110,9 +112,21 @@ function processor(db: Connection, arg: Options) {
     }
   });
 
+  // The queue already records create and edit times. While watching, let a
+  // foreground burst finish before projecting its intermediate revisions.
+  // Old work must make progress even under a continuous stream of writes.
+  const latest = db.prepare(`
+    SELECT updated_at FROM maintenance_jobs WHERE project_id=? AND status='pending' AND ${supported}
+    ORDER BY run_after DESC LIMIT 1
+  `);
   function candidate(): Job | undefined {
     const now = Date.now();
-    return next.get(projectId, now, now);
+    const job: Job | undefined = next.get(projectId, now, now);
+    if (job && arg.quietMs && job.status === 'pending' && now - job.created_at < 5000) {
+      const changed = Math.max(job.updated_at, latest.get(projectId)?.updated_at ?? 0);
+      if (now - changed < arg.quietMs) return;
+    }
+    return job;
   }
 
   // Keep the history budget independent of the time left at the end of a

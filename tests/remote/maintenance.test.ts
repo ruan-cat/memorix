@@ -281,3 +281,31 @@ it('keeps explicit retention effective when a busy batch exhausts its time budge
     expect(read(f, 'SELECT * FROM remote_operations')).toHaveLength(1);
   } finally { f.cleanup(); vi.unstubAllEnvs(); }
 });
+
+it('gives fresh foreground writes a quiet interval without starving old queued work', async () => {
+  vi.stubEnv('MEMORIX_EMBEDDING', 'off');
+  const f = await makeRemoteMcpFixture();
+  try {
+    const id = seed(f);
+    const start = Date.now();
+    const update = (age: number, key: string) => {
+      const db = new DatabaseSync(join(f.config.dataDir, 'memorix.db'));
+      try {
+        expect(db.prepare(`UPDATE maintenance_jobs SET created_at=?,updated_at=?,run_after=?
+          WHERE project_id=? AND dedupe_key=? AND status='pending'`)
+          .run(start - age, start - age, start - age, 'library/catalog', key)).toMatchObject({ changes: 1 });
+      } finally { db.close(); }
+    };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const arg = { ...options(f), apply: true, quietMs: 250 };
+      update(500, 'observation-project:' + id);
+      update(10, 'claim-derive:' + id);
+      expect(runRemoteMaintenance(arg)).toMatchObject({ processed: 0, outstanding: 2, pruned: 0 });
+      update(6000, 'observation-project:' + id);
+      expect(runRemoteMaintenance(arg)).toMatchObject({ processed: 1, outstanding: 1 });
+      clock.mockReturnValue(start + 300);
+      expect(runRemoteMaintenance(arg)).toMatchObject({ processed: 1, outstanding: 0 });
+    } finally { clock.mockRestore(); }
+  } finally { f.cleanup(); vi.unstubAllEnvs(); }
+});

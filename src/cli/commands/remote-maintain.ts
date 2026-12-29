@@ -82,7 +82,7 @@ export async function runRemoteMaintain(argv: string[]): Promise<void> {
     let previousState: string | undefined;
     let lastOutput = 0;
     const runBatch = () => {
-      const result = runRemoteMaintenance(options);
+      const result = runRemoteMaintenance({ ...options, quietMs: watch ? 250 : 0 });
       const { state, processed, pruned, failed } = result;
       const now = Date.now();
       if (!watch || previousState === undefined || state !== previousState || processed || pruned || failed || now - lastOutput >= 60_000) {
