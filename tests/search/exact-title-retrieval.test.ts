@@ -151,6 +151,18 @@ describe('explicit exact observation title', () => {
     expect((await ask(secret.title)).entries.map(item => item.id)).not.toContain(3);
   });
 
+  it('compares two different identifiers in Chinese without admitting neighboring IDs', async () => {
+    const first = row(1, { title: 'site22缓存策略' });
+    const second = row(2, { title: 'site23缓存策略' });
+    const near = row(3, { title: 'site21缓存策略' });
+    const store = await prepare([first, second, near]);
+    vi.spyOn(store, 'searchLexical').mockResolvedValue([{ observation: near, score: 1 }]);
+    const result = await compactSearch({
+      query: '比较site22缓存策略与site23缓存策略', projectId, reader, limit: 3, quality: 'balanced', trackAccess: false,
+    }, 'cli');
+    expect(result.entries.map(item => item.id).sort()).toEqual([1, 2]);
+  });
+
   it('uses the second result slot for complementary Chinese evidence under a short budget', async () => {
     vi.stubEnv('MEMORIX_RETRIEVAL_CJK', 'vector');
     mocked.enabled = true;
@@ -250,6 +262,18 @@ describe('explicit exact observation title', () => {
       candidateId: '1', signal: 'user-correction', sourceRef: `test:${i}` });
     const afterFeedback = await compactSearch({ ...query, since: '2010-01-01T00:00:00.000Z' }, 'cli');
     expect(afterFeedback.entries.map(entry => entry.id)).not.toContain(1);
+  });
+
+  it('limits a global search after demoting a previously surfaced partial match', async () => {
+    await prepare([row(1, { title: 'Cache migration' }), row(2, { title: 'Cache migration' })]);
+    const query = { query: 'cache', quality: 'fast' as const, limit: 1, trackAccess: false };
+    const first = await compactSearch(query);
+    expect(first.entries).toHaveLength(1);
+
+    const seen = first.entries[0].id;
+    const next = await compactSearch({ ...query, surfacedIds: [seen] });
+    expect(next.entries).toHaveLength(1);
+    expect(next.entries[0].id).not.toBe(seen);
   });
 
   it('keeps the global result limit when a literal hit is added after lexical truncation', async () => {

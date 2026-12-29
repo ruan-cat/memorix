@@ -4,6 +4,59 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-29
+
+### Embodied memory preview
+
+- Run `memorix-replay-demo` to exercise exact replay, visual review hints, environment boundaries and conflicting observations in a disposable local database. No device or model required.
+- Optional clients inspect robot episodes and capture bounded event journals. The runtime does not start a recorder. See [replay and limitations](docs/REPLAY.md) and [component builds](docs/COMPONENTS.md).
+
+### Agent setup and privacy
+
+- First-time global setup for a single supported prompt hook enables quiet project recall. Existing user preferences are preserved. Use `--auto --notebook` with Codex, Claude Code or Cursor to opt into private notes in one checkout.
+- `memorix memory privacy` manages notes and access locally. Agent diagnostics compare CLI versions and distinguish pending Codex review from configured delivery.
+- Improved device and field matching for English and Chinese corrections. Reduced repeated memory reminders in bundled guidance.
+
+- Updated agent setup, Skills and hook diagnostics. See [tested clients](docs/AGENT_CLIENT_ACCEPTANCE.md) for differences between installation and verified delivery.
+
+### Community contributions
+
+Thanks to @ruan-cat for reusing in-flight embedding requests, flushing pending saves after CLI search, checking recent query vectors before remote calls, reducing Git lookups, delaying CLI bundle loading and calibrating answer evaluation against trusted facts (#523–#528).
+
+## [2.6.2] - 2026-12-27
+
+### Everyday assistant memory
+
+- Start a [local notebook](docs/COMPANION.md#try-a-local-notebook) with `memorix assistant --profile work`. Reopen it from another directory, use a separate profile at home, and inspect, pause or withdraw notes. No model key or Git repository is required.
+- Opt into `client.companion({ everyday: true })` in a dedicated workspace for each consenting user. `processTurn` reports whether a user turn saved, recalled or withdrew information, or stayed quiet.
+- Recognize common English and Chinese routines. Correct a meeting room without changing the meeting time. Skip temporary changes and avoid bringing up unrelated notes just because two sentences share a word like “usually”.
+- Automatic notes expire after 30 days by default. Explicit saves have no default expiry. Expired notes stop appearing immediately and are retired in batches on later turns. Withdrawal and expiry do not erase database history.
+
+### Upgrade
+
+Existing integrations keep their defaults. No schema migration, new service or global instructions are required. See the [English guide](docs/COMPANION.md) or [中文指南](docs/ASSISTANT.zh-CN.md).
+
+## [2.6.1] - 2026-12-27
+
+### Added
+- Check a fresh installation with `memorix doctor verify`. It writes a disposable note, retrieves it in a new process and reads the source without a model key.
+- Create starter settings with `memorix init --defaults`. Preview an MCP-only connection and remove an unchanged entry without editing the user's instructions. See [setup and recovery](docs/SETUP.md#try-one-agent).
+- Keep recurring preferences in an opt-in, local notebook. Grant named notes to individual checkouts, correct them or revoke access. [Local notes](docs/LOCAL_CONTEXT_AND_REPAIRS.md)
+- Memcode can capture a failed test, edit and passing rerun as a private candidate. Review the evidence before sharing a repair. [Repair evidence](docs/LOCAL_CONTEXT_AND_REPAIRS.md#a-passing-run-has-a-scope)
+- Supported prompt hooks can return one relevant note in automatic mode and stay quiet on ambiguous requests. The default remains `minimal`.
+- Add the optional TrustedRouter memory preset (#498).
+- Opt into store sync on a timer, per-device project selection and a self-hosted Cloudflare Workers/D1 relay (#508, #515, #507).
+- Allow a larger HTTP reranking window on explicit thorough searches (#511).
+
+### Migration
+- Move project-local `MEMORIX_SYNC_*` overrides into the process environment or `~/.memorix/.env` before upgrading. The same rule applies to `MEMORIX_RERANK_CANDIDATE_LIMIT`.
+
+### Fixed
+- Honor explicit one-way sync and protect pending local edits during pulls (#505, #508).
+- Apply date bounds before fallback selection, honor global limits after session demotion and keep weak Chinese fragments from crowding out semantic results (#501, #503, #510).
+- Use `gpt-5.6-luna` for direct OpenAI defaults, including new CLI/TUI configurations. Existing model overrides remain intact (#517).
+- `memorix sync store` now redacts recognized credentials in the copy it relays. The local memory keeps its original text, and `status` reports how many notes are shared redacted.
+
 ## [2.6.0] - 2026-12-26
 
 ### Added

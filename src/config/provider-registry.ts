@@ -23,6 +23,7 @@ export type LLMProviderId =
   | 'atlascloud'
   | 'atlara'
   | 'hopscotch'
+  | 'trustedrouter'
   | 'litellm'
   | 'custom';
 
@@ -41,13 +42,15 @@ export interface LLMProviderSpec {
   readonly openaiCompatible: boolean;
   /** Proxy/local providers that may operate without an API key. */
   readonly allowKeyless?: boolean;
+  /** Fixed headers sent with every chat request to this provider. */
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 export const PROVIDER_REGISTRY: Readonly<Record<LLMProviderId, LLMProviderSpec>> = {
   openai: {
     id: 'openai',
     defaultBaseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4.1-nano',
+    defaultModel: 'gpt-5.6-luna',
     apiKeyEnv: 'OPENAI_API_KEY',
     usesPresetKeyOnly: false,
     openaiCompatible: true,
@@ -131,6 +134,15 @@ export const PROVIDER_REGISTRY: Readonly<Record<LLMProviderId, LLMProviderSpec>>
     apiKeyEnv: 'HOPSCOTCH_API_KEY',
     usesPresetKeyOnly: true,
     openaiCompatible: true,
+  },
+  trustedrouter: {
+    id: 'trustedrouter',
+    defaultBaseUrl: 'https://api.trustedrouter.com/v1',
+    defaultModel: 'deepseek/deepseek-v4-flash',
+    apiKeyEnv: 'TRUSTEDROUTER_API_KEY',
+    usesPresetKeyOnly: true,
+    openaiCompatible: true,
+    headers: { 'X-Title': 'Memorix' },
   },
   litellm: {
     id: 'litellm',

@@ -1,21 +1,27 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, dirname, resolve } from 'node:path';
+import { basename, delimiter, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import type { MCPServerEntry } from '../../types.js';
 import type { AgentName } from '../../hooks/types.js';
+import { OFFICIAL_MEMORIX_SKILLS } from '../../hooks/official-skills.js';
 import {
   getAgentRulesPath,
+  getAgentSkillsDir,
+  guidanceRange,
+  RULES_START,
   getGlobalConfigPath,
   getProjectConfigPath,
   installAgentGuidance,
 } from '../../hooks/installers/index.js';
 import {
   buildMemorixServer,
+  hasGeminiRegistration,
   getMcpAdapter,
   installPluginPackage,
   configuredMcpTransport,
+  openClawNodeEntry,
   rewriteBundledMemorixMcpToHttp,
   applyHostHookSettingsToBundle,
   installMcpConfig,
@@ -24,7 +30,10 @@ import {
   type McpConfigAgent,
 } from './setup.js';
 import { getCliVersion } from '../version.js';
+import { getBehaviorConfig } from '../../config/behavior.js';
 import {
+  PROMPT_RECALL_EVENTS,
+  userOnlyTargets,
   getAgentIntegrationEntries,
   type IntegrationCapabilityManifest,
   type IntegrationLifecycleAction,
@@ -128,7 +137,9 @@ export interface AgentIntegrationEntry {
 }
 
 export interface AgentIntegrationReport {
+  runtime?: { cli: string; onPath?: string };
   projectRoot: string;
+  injectionMode: ReturnType<typeof getBehaviorConfig>['sessionInject'];
   scope: AgentIntegrationScope;
   entries: AgentIntegrationEntry[];
   summary: {
@@ -178,11 +189,18 @@ type JsonRecord = Record<string, unknown>;
 function requestedAgents(agent?: string): AgentName[] {
   const all = getAgentIntegrationEntries().map(entry => entry.agent);
   if (!agent || agent === 'all') return all;
-  return all.includes(agent as AgentName) ? [agent as AgentName] : [];
+  if (!all.includes(agent as AgentName)) throw new Error('Unknown agent. Run memorix setup --list to see supported names.');
+  return [agent as AgentName];
+}
+
+function checkedScope(scope?: string): AgentIntegrationScope {
+  if (scope === undefined) return 'all';
+  if (scope === 'local' || scope === 'project' || scope === 'global' || scope === 'all') return scope;
+  throw new Error('Unknown scope. Use local, project, global or all.');
 }
 
 function requestedMcpScopes(agent: AgentName, scope?: string): ConcreteAgentIntegrationScope[] {
-  if (agent === 'cline') return scope === 'global' || scope === 'all' || !scope ? ['global'] : [];
+  if (userOnlyTargets.has(agent)) return scope === 'global' || scope === 'all' || !scope ? ['global'] : [];
   if (scope === 'local') return agent === 'claude' ? ['local'] : [];
   if (scope === 'project' || scope === 'global') return [scope];
   return agent === 'claude' ? ['local', 'project', 'global'] : ['project', 'global'];
@@ -203,6 +221,11 @@ function worstStatus(statuses: AgentIntegrationStatus[]): AgentIntegrationStatus
   if (statuses.includes('missing')) return 'missing';
   if (statuses.includes('ok')) return 'ok';
   return 'skipped';
+}
+
+function isDirectSetup(mcp: { checks: AgentMcpCheck[] }): boolean {
+  return mcp.checks.length === 1 && mcp.checks[0].status === 'ok' && !mcp.checks[0].managedByPlugin
+    && mcp.checks[0].server?.args?.slice(-3).join(' ') === 'serve --mode micro';
 }
 
 function capabilityParity(
@@ -234,7 +257,11 @@ function capabilityParity(
     };
   }
 
-  const expectedArtifacts = [
+  // The Codex project setup owns only its MCP entry. The user plugin is
+  // inspected through its own manifest and hook-trust checks, never a
+  // second standalone hooks.json in the checkout.
+  const codexProjectOnly = agent === 'codex' && scope === 'project';
+  const expectedArtifacts = codexProjectOnly || isDirectSetup(mcp) ? [] : [
     ...(manifest.artifacts.packageFiles.length > 0 ? ['package'] : []),
     ...(manifest.artifacts.hookFiles.length > 0 ? ['hooks'] : []),
     ...(manifest.artifacts.ruleFiles.length > 0 ? ['rules'] : []),
@@ -266,10 +293,11 @@ function capabilityParity(
       status: check.status,
     });
   }
-  if (manifest.hooks.supported) {
+  if (!isDirectSetup(mcp) && manifest.hooks.supported && agent !== 'codex') {
     const artifactScopes = requestedGuidanceScopes(scope)
       .filter((value): value is 'project' | 'global' => value !== 'local');
     for (const artifactScope of artifactScopes) {
+      if (mcp.checks.some(c => c.scope === artifactScope && c.managedByPlugin) && agent !== 'gemini-cli') continue;
       const path = artifactScope === 'project'
         ? getProjectConfigPath(agent, projectRoot)
         : getGlobalConfigPath(agent);
@@ -582,6 +610,7 @@ async function inspectCodexMarketplace(): Promise<AgentPluginCheck> {
 function inspectCodexPluginRuntime(): AgentPluginCheck {
   const command = 'codex plugin list --marketplace personal --available --json';
   const result = spawnSync('codex', ['plugin', 'list', '--marketplace', CODEX_PLUGIN_MARKETPLACE, '--available', '--json'], {
+    timeout: 15000,
     encoding: 'utf-8',
     stdio: 'pipe',
     shell: process.platform === 'win32',
@@ -651,9 +680,11 @@ async function inspectCodexHookTrust(): Promise<AgentPluginCheck> {
     };
   }
 
-  const trusted = CODEX_HOOK_STATE_NAMES.filter((event) =>
-    config.includes(`[hooks.state."${CODEX_PLUGIN_ID}:hooks/hooks.json:${event}:`)
-  );
+  const blocks = config.split(/(?=^[ \t]*\[)/m);
+  const trusted = CODEX_HOOK_STATE_NAMES.filter(event => blocks.some(block =>
+    block.trimStart().startsWith(`[hooks.state."${CODEX_PLUGIN_ID}:hooks/hooks.json:${event}:`) &&
+    /^\s*trusted_hash\s*=\s*["']sha256:[^"'\s]+["']/m.test(block) &&
+    !/^\s*enabled\s*=\s*false\b/m.test(block)));
   const issues = trusted.length === CODEX_HOOK_STATE_NAMES.length ? [] : ['codex-hook-trust-pending'];
   return {
     scope: 'global',
@@ -706,12 +737,26 @@ async function inspectPlugin(agent: AgentName, scope: AgentIntegrationScope): Pr
   };
 }
 
+function usesInstalledNodeEntry(server: MCPServerEntry): boolean {
+  const entry = openClawNodeEntry();
+  return !!entry && server.command.toLowerCase() === process.execPath.toLowerCase()
+    && server.args?.[0]?.toLowerCase() === entry.toLowerCase() && server.args[1] === 'serve';
+}
+
 function looksLikeStaleMemorixCommand(server: MCPServerEntry): boolean {
+  if (usesInstalledNodeEntry(server)) return false;
   const text = [server.command, ...(server.args ?? [])].join(' ');
   return /[\\/]\.worktrees[\\/]/i.test(text) || /[\\/]dist[\\/]cli[\\/]index\.js/i.test(text);
 }
 
+function isProjectBuild(server: MCPServerEntry, projectRoot: string): boolean {
+  if (!/^node(?:\.exe)?$/i.test(basename(server.command)) || server.args?.[1] !== 'serve') return false;
+  const entry = resolve(projectRoot, 'dist/cli/index.js');
+  return resolve(projectRoot, server.args[0]) === entry && existsSync(entry);
+}
+
 function isRecommendedStdioServer(server: MCPServerEntry): boolean {
+  if (usesInstalledNodeEntry(server)) return true;
   const commandBase = basename(server.command).toLowerCase().replace(/\.(cmd|ps1|exe)$/i, '');
   return commandBase === 'memorix' && server.args?.[0] === 'serve';
 }
@@ -762,6 +807,7 @@ function coerceMcpServer(name: string, value: unknown): MCPServerEntry | null {
     ...(asRecord(entry.env) ? { env: entry.env as Record<string, string> } : {}),
     ...(typeof entry.url === 'string' ? { url: entry.url } : {}),
     ...(entry.alwaysLoad === true ? { alwaysLoad: true } : {}),
+    ...(entry.disabled === true || entry.enabled === false ? { disabled: true } : {}),
   };
 }
 
@@ -882,12 +928,26 @@ async function pluginHttpUrl(filePath: string): Promise<string | undefined> {
   return undefined;
 }
 
-async function inspectCodexPluginMcp(): Promise<AgentMcpCheck | null> {
-  const runtime = inspectCodexPluginRuntime();
-  if (!runtime.runtime?.installed || !runtime.runtime.enabled) return null;
+function bundledManifest(agent: McpConfigAgent, root: string, scope: ConcreteAgentIntegrationScope) {
+  if (scope === 'project' && agent === 'antigravity') return resolve(root, '.agents/plugins/memorix/mcp_config.json');
+  if (scope !== 'global') return;
+  const home = homedir();
+  switch (agent) {
+    case 'codex': return codexPluginMcpPath();
+    case 'copilot': return resolve(getMcpAdapter(agent).getConfigPath(), '..', 'plugins/local/memorix/.mcp.json');
+    case 'claude': return resolve(home, '.claude/plugins/marketplaces/memorix-local/plugins/memorix/.mcp.json');
+    case 'codebuddy': return resolve(home, '.codebuddy/memorix-local/plugins/memorix/.mcp.json');
+    case 'gemini-cli': return hasGeminiRegistration(home) ? resolve(home, '.gemini/extensions/memorix/gemini-extension.json') : undefined;
+    case 'openclaw': return resolve(home, '.openclaw/extensions/memorix/.mcp.json');
+    case 'antigravity': return resolve(home, '.gemini/config/plugins/memorix/mcp_config.json');
+  }
+}
 
-  const mcpPath = codexPluginMcpPath();
+async function inspectBundledMcp(agent: McpConfigAgent, root: string, scope: ConcreteAgentIntegrationScope): Promise<AgentMcpCheck | null> {
+  const mcpPath = bundledManifest(agent, root, scope);
+  if (!mcpPath) return null;
   if (!existsSync(mcpPath)) {
+    if (agent !== 'codex' || !inspectCodexPluginRuntime().runtime?.enabled) return null;
     return {
       scope: 'global',
       path: mcpPath,
@@ -903,19 +963,21 @@ async function inspectCodexPluginMcp(): Promise<AgentMcpCheck | null> {
     const server = coerceMcpServer('memorix', asRecord(config?.mcpServers)?.memorix);
     if (!server) {
       return {
-        scope: 'global',
+        scope,
         path: mcpPath,
         exists: true,
         status: 'repairable',
-        issues: ['codex-plugin-mcp-manifest-invalid'],
+        issues: [agent + '-plugin-mcp-manifest-invalid'],
         managedByPlugin: true,
       };
     }
     const issues: string[] = [];
+    if (server.disabled) issues.push('memorix-server-disabled');
+    if (server.url && (!/^https?:\/\//i.test(server.url) || !URL.canParse(server.url))) issues.push('invalid-mcp-url');
     if (looksLikeStaleMemorixCommand(server)) issues.push('stale-command-path');
     if (!server.url && !isRecommendedStdioServer(server)) issues.push('nonstandard-mcp-command');
     return {
-      scope: 'global',
+      scope,
       path: mcpPath,
       exists: true,
       status: issues.length > 0 ? 'repairable' : 'ok',
@@ -925,11 +987,11 @@ async function inspectCodexPluginMcp(): Promise<AgentMcpCheck | null> {
     };
   } catch {
     return {
-      scope: 'global',
+      scope,
       path: mcpPath,
       exists: true,
       status: 'repairable',
-      issues: ['codex-plugin-mcp-manifest-unreadable'],
+      issues: [agent + '-plugin-mcp-manifest-unreadable'],
       managedByPlugin: true,
     };
   }
@@ -1004,38 +1066,6 @@ async function inspectMcp(agent: AgentName, projectRoot: string, scope: AgentInt
       continue;
     }
 
-    if (agent === 'copilot' && targetScope === 'global' && !existsSync(adapter.getConfigPath())) {
-      const path = resolve(adapter.getConfigPath(), '..', 'plugins', 'local', 'memorix', '.mcp.json');
-      if (existsSync(path)) {
-        try {
-          const plugin = JSON.parse(await readFile(path, 'utf8'));
-          const server = coerceMcpServer('memorix', asRecord(plugin.mcpServers)?.memorix);
-          if (server && (server.url || isRecommendedStdioServer(server))) {
-            checks.push({ scope: 'global', path, exists: true, status: 'ok', managedByPlugin: true,
-              issues: [], server: sanitizeServer(server) });
-            continue;
-          }
-        } catch { /* Fall through to the native configuration check. */ }
-      }
-    }
-    if (targetScope === 'global' && (agent === 'claude' || agent === 'codex')) {
-      const pluginPath = agent === 'codex' ? codexPluginMcpPath()
-        : resolve(homedir(), '.claude/plugins/marketplaces/memorix-local/plugins/memorix/.mcp.json');
-      const url = await pluginHttpUrl(pluginPath);
-      if (url) {
-        checks.push({ scope: 'global', path: pluginPath, exists: true, status: 'ok',
-          issues: [], managedByPlugin: true, server: { transport: 'http', url } });
-        continue;
-      }
-    }
-    if (agent === 'codex' && targetScope === 'global') {
-      const pluginCheck = await inspectCodexPluginMcp();
-      if (pluginCheck) {
-        checks.push(pluginCheck);
-        continue;
-      }
-    }
-
     const configPath = adapter.getConfigPath(targetScope === 'project' ? projectRoot : undefined);
     if (targetScope === 'global' && checks.some(check => check.path === configPath) && scope === 'all') {
       // User-level-only adapters (Trae, DSH) resolve one path for every
@@ -1044,18 +1074,21 @@ async function inspectMcp(agent: AgentName, projectRoot: string, scope: AgentInt
       continue;
     }
 
-    if (!existsSync(configPath)) {
-      checks.push({
-        scope: targetScope,
-        path: configPath,
-        exists: false,
-        status: 'missing',
-        issues: ['mcp-config-missing'],
-      });
+    const content = existsSync(configPath) ? await readFile(configPath, 'utf-8') : undefined;
+    const server = content && adapter.parse(content).find(entry => entry.name === 'memorix');
+    // A plugin can be the sole transport. A standalone entry, including an
+    // explicitly disabled one, must remain visible to its owner.
+    if (!server) {
+      const bundled = await inspectBundledMcp(agent, projectRoot, targetScope);
+      if (bundled) {
+        checks.push(bundled);
+        continue;
+      }
+    }
+    if (content === undefined) {
+      checks.push({ scope: targetScope, path: configPath, exists: false, status: 'missing', issues: ['mcp-config-missing'] });
       continue;
     }
-
-    const content = await readFile(configPath, 'utf-8');
     if (agent === 'claude' && targetScope === 'global') {
       try {
         const parsed = JSON.parse(content) as JsonRecord;
@@ -1081,8 +1114,6 @@ async function inspectMcp(agent: AgentName, projectRoot: string, scope: AgentInt
       }
     }
 
-    const servers = adapter.parse(content);
-    const server = servers.find((entry) => entry.name === 'memorix');
     if (!server) {
       checks.push({
         scope: targetScope,
@@ -1095,8 +1126,10 @@ async function inspectMcp(agent: AgentName, projectRoot: string, scope: AgentInt
     }
 
     const issues: string[] = [];
-    if (!server.url && looksLikeStaleMemorixCommand(server)) issues.push('stale-command-path');
-    if (!server.url && !isRecommendedStdioServer(server)) issues.push('nonstandard-mcp-command');
+    const projectBuild = agent === 'codex' && targetScope === 'project' && isProjectBuild(server, projectRoot);
+    if (server.disabled) issues.push('memorix-server-disabled');
+    if (!server.url && !projectBuild && looksLikeStaleMemorixCommand(server)) issues.push('stale-command-path');
+    if (!server.url && !projectBuild && !isRecommendedStdioServer(server)) issues.push('nonstandard-mcp-command');
     if (agent === 'claude' && server.alwaysLoad !== true) issues.push('claude-always-load-missing');
 
     checks.push({
@@ -1117,29 +1150,27 @@ async function inspectMcp(agent: AgentName, projectRoot: string, scope: AgentInt
 }
 
 function isCurrentGuidance(content: string): boolean {
-  return (
-    content.includes('Memory Autopilot') &&
-    content.includes('Default first step for non-trivial coding work') &&
+  return content.includes(RULES_START) &&
+    content.includes('<!-- memorix:end -->') &&
     content.includes('memorix_project_context') &&
-    content.includes('memorix resume') &&
-    content.includes('Continuation fallback is mandatory') &&
-    content.includes('Do not call more Memorix retrieval tools') &&
-    content.includes('read-only work')
-  );
+    content.includes('read-only work');
 }
 
-async function inspectGuidance(agent: AgentName, projectRoot: string, scope: AgentIntegrationScope): Promise<AgentIntegrationEntry['guidance']> {
+async function inspectGuidance(agent: AgentName, projectRoot: string, scope: AgentIntegrationScope, bundledGlobal = false): Promise<AgentIntegrationEntry['guidance']> {
   if (!GUIDANCE_AGENTS.has(agent)) {
     return { status: 'skipped', issues: ['guidance-managed-by-package'], checks: [] };
   }
 
   const checks: AgentGuidanceCheck[] = [];
   for (const targetScope of requestedGuidanceScopes(scope)) {
+    // Never add a duplicate global rule when the host loads its plugin guidance.
+    if (targetScope === 'global' && (bundledGlobal || agent === 'workbuddy')) continue;
     const root = targetScope === 'project' ? projectRoot : homedir();
     const rulesPath = getAgentRulesPath(agent, root, targetScope === 'global');
 
     if (!rulesPath) continue;
     if (!existsSync(rulesPath)) {
+      if (agent === 'codex') continue;
       checks.push({
         scope: targetScope,
         path: rulesPath,
@@ -1151,7 +1182,16 @@ async function inspectGuidance(agent: AgentName, projectRoot: string, scope: Age
     }
 
     const content = await readFile(rulesPath, 'utf-8');
+    // Codex MCP and plugins work without a standalone instruction block.
+    // An unrelated AGENTS.md belongs to the user and needs no repair.
+    if (agent === 'codex' && !content.includes('<!-- memorix:') && !guidanceRange(content)) continue;
     const issues = isCurrentGuidance(content) ? [] : ['guidance-outdated'];
+    if (agent === 'workbuddy' && targetScope === 'project') {
+      const dir = getAgentSkillsDir(agent, root, false);
+      if (!dir || OFFICIAL_MEMORIX_SKILLS.some(skill => !existsSync(resolve(dir, skill.name, 'SKILL.md')))) {
+        issues.push('workbuddy-project-skills-missing');
+      }
+    }
     checks.push({
       scope: targetScope,
       path: rulesPath,
@@ -1174,16 +1214,24 @@ export async function inspectAgentIntegrations(options: {
   scope?: string;
 } = {}): Promise<AgentIntegrationReport> {
   const projectRoot = options.projectRoot ?? process.cwd();
-  const scope = (options.scope === 'local' || options.scope === 'project' || options.scope === 'global' || options.scope === 'all')
-    ? options.scope
-    : 'all';
+  const scope = checkedScope(options.scope);
   const agents = requestedAgents(options.agent);
   const entries: AgentIntegrationEntry[] = [];
 
   for (const agent of agents) {
+    if (userOnlyTargets.has(agent) && (scope === 'project' || scope === 'local')) {
+      if (options.agent && options.agent !== 'all') throw new Error(agent + ' has user-level settings. Use --scope global.');
+      continue;
+    }
     const mcp = await inspectMcp(agent, projectRoot, scope);
-    const guidance = await inspectGuidance(agent, projectRoot, scope);
-    const plugin = await inspectPlugin(agent, scope);
+    const bundledGlobal = (agent === 'claude' || agent === 'gemini-cli') &&
+      mcp.checks.some(check => check.scope === 'global' && check.managedByPlugin);
+    const guidance = isDirectSetup(mcp) || (agent === 'copilot' || agent === 'antigravity') && mcp.checks.some(c => c.managedByPlugin)
+      ? { status: 'skipped' as const, issues: [], checks: [] }
+      : await inspectGuidance(agent, projectRoot, scope, bundledGlobal);
+    const plugin = isDirectSetup(mcp)
+      ? { status: 'skipped' as const, issues: [], checks: [] }
+      : await inspectPlugin(agent, scope);
     entries.push({
       agent,
       capability: capabilityParity(agent, projectRoot, scope, mcp, guidance, plugin),
@@ -1195,7 +1243,9 @@ export async function inspectAgentIntegrations(options: {
 
   const entryStatuses = entries.map((entry) => worstStatus([entry.mcp.status, entry.guidance.status, entry.plugin.status]));
   return {
+    runtime: { cli: getCliVersion(), onPath: await installedCliVersion() },
     projectRoot,
+    injectionMode: getBehaviorConfig({ projectRoot }).sessionInject,
     scope,
     entries,
     summary: {
@@ -1208,17 +1258,41 @@ export async function inspectAgentIntegrations(options: {
   };
 }
 
+// Read package metadata beside the first launcher. Never execute an arbitrary
+// binary found on PATH just to diagnose a stale global installation.
+export async function installedCliVersion(searchPath = process.env.PATH ?? '') {
+  for (const dir of searchPath.split(delimiter).filter(Boolean)) {
+    const launcher = resolve(dir, process.platform === 'win32' ? 'memorix.cmd' : 'memorix');
+    if (!existsSync(launcher)) continue;
+    try {
+      const manifest = process.platform === 'win32' ? resolve(dir, 'node_modules/memorix/package.json')
+        : resolve(dirname(realpathSync(launcher)), '../../package.json');
+      const pkg = JSON.parse(await readFile(manifest, 'utf8'));
+      if (pkg.name === 'memorix' && typeof pkg.version === 'string' && /^\d+\.\d+\.\d+[-.\w+]*$/.test(pkg.version)) return pkg.version;
+    } catch { /* Non-npm wrapper. */ }
+    break;
+  }
+}
+
 export function formatAgentIntegrationReport(report: AgentIntegrationReport): string {
   const lines = [
     'Memorix Agent Doctor',
     `Project: ${report.projectRoot}`,
     `Scope: ${report.scope}`,
+    `Memory injection: ${report.injectionMode}`,
+    ...(report.runtime ? [`CLI: ${report.runtime.cli} | PATH: ${report.runtime.onPath ?? 'unverified'}`] : []),
+    ...(report.runtime?.onPath && report.runtime.cli !== report.runtime.onPath
+      ? ['Version mismatch. Update the global CLI before reinstalling host hooks.'] : []),
     '',
   ];
 
   for (const entry of report.entries) {
     const status = worstStatus([entry.mcp.status, entry.guidance.status, entry.plugin.status]);
     lines.push(`${entry.agent}: ${status}`);
+    if (isDirectSetup(entry.mcp)) lines.push('  MCP only: no hook or plugin required.');
+    for (const check of entry.mcp.checks) {
+      if (check.managedByPlugin) lines.push(`  Bundled MCP file: ${check.path} (confirm activation in the host)`);
+    }
     const expected = entry.capability.expectedArtifacts.length > 0
       ? entry.capability.expectedArtifacts.join(', ')
       : 'none';
@@ -1229,7 +1303,24 @@ export function formatAgentIntegrationReport(report: AgentIntegrationReport): st
     if (entry.capability.issues.length > 0) lines.push(`  Capability parity: ${entry.capability.issues.join(', ')}`);
     if (entry.mcp.issues.length > 0) lines.push(`  MCP: ${entry.mcp.issues.join(', ')}`);
     if (entry.guidance.issues.length > 0) lines.push(`  Guidance: ${entry.guidance.issues.join(', ')}`);
+    if (entry.agent === 'workbuddy' && entry.mcp.checks.some(check => check.server)) {
+      lines.push('  Desktop: check Connectors in your existing profile. Strict MCP mode can skip saved files.');
+    }
     const hookTrustPending = entry.plugin.issues.includes('codex-hook-trust-pending');
+    const event = PROMPT_RECALL_EVENTS[entry.agent];
+    if (entry.agent === 'codex' && report.scope === 'project') {
+      lines.push('  Prompt recall: project MCP alone provides tools. Check the user plugin with memorix doctor agents --agent codex --scope global.');
+    } else if (report.injectionMode !== 'auto' && event) {
+      lines.push('  Prompt recall: off. Automatic prompt matching requires memory.inject = "auto".');
+    } else if (report.injectionMode === 'auto') {
+      if (!event) lines.push('  Prompt recall: unsupported for this integration.');
+      else if (entry.agent === 'codex' && entry.plugin.issues.some(issue => ['codex-plugin-not-installed','codex-plugin-disabled','codex-plugin-bundle-missing'].includes(issue))) {
+        lines.push('  Prompt recall: inactive. Enable the Codex plugin and review /hooks.');
+      } else if (hookTrustPending) lines.push('  Prompt recall: pending hook approval.');
+      else if (entry.agent === 'codex' && !entry.plugin.checks.some(c => c.hooks?.declared.includes(event))) {
+        lines.push(`  Prompt recall: no ${event} declaration found in the inspected plugin.`);
+      } else lines.push(`  Prompt recall: verify ${event} in the host. A configuration check cannot confirm delivery.`);
+    }
     const pluginIssues = entry.plugin.issues.filter((issue) => issue !== 'codex-hook-trust-pending');
     if (pluginIssues.length > 0) lines.push(`  Plugin: ${pluginIssues.join(', ')}`);
     if (hookTrustPending) {
@@ -1253,9 +1344,7 @@ export async function repairAgentIntegrations(options: {
   dry?: boolean;
 } = {}): Promise<AgentRepairResult> {
   const projectRoot = options.projectRoot ?? process.cwd();
-  const scope = (options.scope === 'local' || options.scope === 'project' || options.scope === 'global' || options.scope === 'all')
-    ? options.scope
-    : 'all';
+  const scope = checkedScope(options.scope);
   const before = await inspectAgentIntegrations({ projectRoot, agent: options.agent, scope });
   const changed: string[] = [];
   const skipped: string[] = [];
@@ -1265,6 +1354,10 @@ export async function repairAgentIntegrations(options: {
     if (isMcpConfigAgent(entry.agent)) {
       for (const check of entry.mcp.checks) {
         if (check.status === 'ok' || check.status === 'skipped') continue;
+        if (check.issues.includes('memorix-server-disabled')) {
+          skipped.push(`${entry.agent}:mcp:${check.scope}:disabled-by-user`);
+          continue;
+        }
         if (check.managedByPlugin) {
           skipped.push(`${entry.agent}:mcp:${check.scope}:plugin-managed`);
           continue;

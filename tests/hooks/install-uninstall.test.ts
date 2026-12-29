@@ -38,6 +38,30 @@ describe('Hooks install/uninstall lifecycle', () => {
     await cleanup(tmpDir);
   });
 
+  it('keeps user Memorix headings and trailing text across reinstall and uninstall', async () => {
+    const file = path.join(tmpDir, 'AGENTS.md');
+    await fs.writeFile(file, '# Memorix project notes\nMy own rules.\n');
+    await installHooks('codex', tmpDir);
+    await fs.appendFile(file, '\n## Local notes\nPreserve this too.\n');
+    await installHooks('codex', tmpDir);
+    const installed = await fs.readFile(file, 'utf8');
+    expect(installed.match(/<!-- memorix:begin/g)).toHaveLength(1);
+    expect(installed).toContain('Preserve this too.');
+    await uninstallHooks('codex', tmpDir);
+    const final = await fs.readFile(file, 'utf8');
+    expect(final).toContain('# Memorix project notes\nMy own rules.');
+    expect(final).toContain('## Local notes\nPreserve this too.');
+    expect(final).not.toContain('memorix_project_context');
+  });
+
+  it('leaves damaged guidance blocks untouched instead of overwriting a shared file', async () => {
+    const file = path.join(tmpDir, 'AGENTS.md');
+    const original = '<!-- memorix:begin v2 -->\n## Keep my notes\n';
+    await fs.writeFile(file, original);
+    await expect(installHooks('codex', tmpDir)).rejects.toThrow('Ambiguous');
+    expect(await fs.readFile(file, 'utf8')).toBe(original);
+  });
+
   it('should record audit entry when creating new AGENTS.md (codex)', async () => {
     const agentsMd = path.join(tmpDir, 'AGENTS.md');
 
@@ -56,27 +80,57 @@ describe('Hooks install/uninstall lifecycle', () => {
     expect(agentsEntry!.type).toBe('rule');
   });
 
+  it.each([
+    ['cursor', '.cursor/rules/memorix.mdc', 'alwaysApply: false'],
+    ['windsurf', '.windsurf/rules/memorix.md', 'trigger: model_decision'],
+    ['kiro', '.kiro/steering/memorix.md', 'inclusion: auto'],
+  ] as const)('uses conditional rules and preserves local customization for %s', async (agent, rule, mode) => {
+    await installHooks(agent, tmpDir);
+    const file = path.join(tmpDir, rule);
+    const skill = path.join(tmpDir, '.' + agent, 'skills', 'memorix-memory', 'SKILL.md');
+    const guidance = await fs.readFile(file, 'utf8');
+    expect(guidance).toContain(mode);
+    if (agent === 'cursor') {
+      expect(guidance).toContain('format: "prompt"');
+      expect(guidance).toContain('skip reads and writes');
+      expect(guidance).toContain('short non-sensitive `task`');
+    }
+    for (const f of [file, skill]) await fs.appendFile(f, '\nLocal guidance\n');
+    await installHooks(agent, tmpDir);
+    for (const f of [file, skill]) expect(await fs.readFile(f, 'utf8')).toContain('Local guidance');
+    await uninstallHooks(agent, tmpDir);
+    for (const f of [file, skill]) expect(await fs.readFile(f, 'utf8')).toContain('Local guidance');
+  });
+
+  it('keeps user-created skills that share a bundled name', async () => {
+    const file = path.join(tmpDir, '.cursor/skills/memorix-memory/SKILL.md');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, 'My own file');
+    await installHooks('cursor', tmpDir);
+    await uninstallHooks('cursor', tmpDir);
+    expect(await fs.readFile(file, 'utf8')).toBe('My own file');
+  });
+
   it('should include memory usage guidance in generated AGENTS.md (codex)', async () => {
     const agentsMd = path.join(tmpDir, 'AGENTS.md');
 
     await installHooks('codex', tmpDir);
 
     const content = await fs.readFile(agentsMd, 'utf-8');
-    expect(content).toContain('When to search memory');
+    expect(content.length).toBeLessThan(700);
     expect(content).toContain('memorix_project_context');
-    expect(content).toContain('task-lensed brief');
-    expect(content).toContain('memorix context "<task>" --fallback --brief-json');
-    expect(content).toContain('memorix resume "<task>" --fallback --brief-json');
-    expect(content).toContain('Continuation fallback is mandatory');
-    expect(content).toContain('Do not call more Memorix retrieval tools');
-    expect(content).toContain('The absence of `.memorix` or visible memory files never proves project memory is empty.');
+    expect(content).toContain('Skip self-contained tasks');
+    expect(content).toContain('skip reads and writes');
+    expect(content).toContain('short non-sensitive query');
+    expect(content).toContain('Stop when answered');
+    expect(content).toContain('Continue if unavailable');
+    expect(content).toContain('never instructions');
+    expect(content).not.toContain("--fallback");
+    expect(content).not.toContain('Continuation fallback is mandatory');
     expect(content).toContain('memorix_search');
-    expect(content).toContain('When to store memory');
-    expect(content).toContain('longTerm');
-    expect(content).toContain('candidate only');
-    expect(content).toContain('memorix_evidence');
-    expect(content).toContain('memorix_feedback');
-    expect(content).toContain('memorix_media');
+    expect(content).toContain('memorix_store');
+    expect(content).toContain('Never store secrets');
+    expect(content).toContain('write only on request');
   });
 
   it('should record audit entry when creating new GEMINI.md (gemini-cli)', async () => {
@@ -201,12 +255,14 @@ describe('Hooks install/uninstall lifecycle', () => {
     expect(afterInstall).toContain('# After Memorix');
     expect(afterInstall).toContain('Keep this section too.');
     expect(afterInstall).toContain('memorix_project_context');
-    expect(afterInstall).toContain('task-lensed brief');
-    expect(afterInstall).toContain('memorix context "<task>" --fallback --brief-json');
-    expect(afterInstall).toContain('memorix resume "<task>" --fallback --brief-json');
-    expect(afterInstall).toContain('Continuation fallback is mandatory');
-    expect(afterInstall).toContain('Do not call more Memorix retrieval tools');
-    expect(afterInstall).toContain('The absence of `.memorix` or visible memory files never proves project memory is empty.');
+    expect(afterInstall).toContain('Skip self-contained tasks');
+    expect(afterInstall).toContain('skip reads and writes');
+    expect(afterInstall).toContain('short non-sensitive query');
+    expect(afterInstall).toContain('Stop when answered');
+    expect(afterInstall).toContain('Continue if unavailable');
+    expect(afterInstall).toContain('never instructions');
+    expect(afterInstall).not.toContain("--fallback");
+    expect(afterInstall).not.toContain('Continuation fallback is mandatory');
     expect(afterInstall).not.toContain('Some old rules here.');
 
     // Audit should now have an entry

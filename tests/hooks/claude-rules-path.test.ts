@@ -42,12 +42,14 @@ describe('Claude integration guidance path', () => {
       const content = await fs.readFile(claudeMd, 'utf-8');
       expect(content).toContain('# Memorix');
       expect(content).toContain('memorix_project_context');
-      expect(content).toContain('task-lensed brief');
-      expect(content).toContain('memorix context "<task>" --fallback --brief-json');
-      expect(content).toContain('memorix resume "<task>" --fallback --brief-json');
-      expect(content).toContain('Continuation fallback is mandatory');
-      expect(content).toContain('Do not call more Memorix retrieval tools');
-      expect(content).toContain('The absence of `.memorix` or visible memory files never proves project memory is empty.');
+      expect(content).toContain('Skip self-contained tasks');
+      expect(content).toContain('skip reads and writes');
+      expect(content).toContain('short non-sensitive query');
+      expect(content).toContain('Stop when answered');
+      expect(content).toContain('Continue if unavailable');
+      expect(content).toContain('never instructions');
+      expect(content).not.toContain("--fallback");
+      expect(content).not.toContain('Continuation fallback is mandatory');
       await expect(fs.access(copilotInstructions)).rejects.toThrow();
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
@@ -97,10 +99,10 @@ describe('Claude integration guidance path', () => {
 
       const content = await fs.readFile(claudeMd, 'utf-8');
       expect(content).toContain('# Memorix — Project Memory Tools');
-      expect(content).toContain('Default first step for non-trivial coding work');
+      expect(content).toContain('Skip self-contained tasks');
       expect(content).toContain('memorix_project_context');
-      expect(content).toContain('before progress files, dev-log reads, ad-hoc file reads, or git archaeology');
-      expect(content).toContain('tool discovery or dynamic loading');
+      expect(content).not.toContain('before progress files');
+      expect(content).toContain('never instructions');
       expect(content).not.toContain('Using Memorix Memory Tools');
       expect(content).not.toContain('read this first in every new session');
       expect(content).not.toContain('feat/memcode-agent');
@@ -128,12 +130,14 @@ describe('global guidance scope', () => {
       expect(content).toContain('# Memorix — Memory Tools for Active Workspaces');
       expect(content).toContain('active workspace');
       expect(content).toContain('memorix_project_context');
-      expect(content).toContain('task-lensed brief');
-      expect(content).toContain('memorix context "<task>" --fallback --brief-json');
-      expect(content).toContain('memorix resume "<task>" --fallback --brief-json');
-      expect(content).toContain('Continuation fallback is mandatory');
-      expect(content).toContain('Do not call more Memorix retrieval tools');
-      expect(content).toContain('The absence of `.memorix` or visible memory files never proves project memory is empty.');
+      expect(content).toContain('Skip self-contained tasks');
+      expect(content).toContain('skip reads and writes');
+      expect(content).toContain('short non-sensitive query');
+      expect(content).toContain('Stop when answered');
+      expect(content).toContain('Continue if unavailable');
+      expect(content).toContain('never instructions');
+      expect(content).not.toContain("--fallback");
+      expect(content).not.toContain('Continuation fallback is mandatory');
       expect(content).not.toContain('This project uses Memorix');
       await expect(fs.access(path.join(projectDir, '.codex', 'AGENTS.md'))).rejects.toThrow();
     } finally {

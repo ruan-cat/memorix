@@ -48,7 +48,7 @@
 
 A teammate fixed the build last Friday. Today a different agent suggests the same fix that failed twice. Memorix lets it look up the failed attempts, the decision you kept, and the commit that explains it. Git identifies the project. SQLite keeps the records on your machine.
 
-**[New in 2.6.0](CHANGELOG.md#260---2026-12-26)** · [Companion SDK](docs/COMPANION.md) · [WorkBuddy and Qwen Code](#quick-start) · [Model settings and thinking levels](#configuration) · [Project selection and topic restoration](#memory-model)
+**[New in 2.7.0](CHANGELOG.md#270---2026-12-29)** · [Embodied memory preview](#visual-replay) · [Everyday notebooks](docs/COMPANION.md#try-a-local-notebook) · [WorkBuddy and Qwen Code](#quick-start) · [Model settings and thinking levels](#configuration) · [Project selection and topic restoration](#memory-model)
 
 <h2 id="works-with-your-agent"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-agents.svg"><img src="assets/tags/section-agents.svg" alt="Works with every agent" height="32" /></picture></h2>
 
@@ -191,11 +191,18 @@ A teammate fixed the build last Friday. Today a different agent suggests the sam
 
 <h2 id="install"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-install.svg"><img src="assets/tags/section-install.svg" alt="Install" height="32" /></picture></h2>
 
-Use **Node.js 22.19.0 or later** and Git. Open a Git repository. Local storage and search work without a model key.
+Use **Node.js 22.19.0 or later**. For coding agents, open a Git repository. Local storage and search work without a model key.
 
 ```sh
 npm install -g memorix
+memorix doctor verify
 ```
+
+**What did that check?** Memorix saves a sample in a temporary project, starts a fresh process, finds the note and reads it back. It cleans up afterward. The next step checks your assistant.
+
+**Just want a notebook?** Run `memorix assistant --profile work` in any folder. No Git repository or agent setup required. [Try a meeting update](docs/COMPANION.md#try-a-local-notebook)
+
+**Upgrading from before 2.6.1?** If your project `.env` sets `MEMORIX_SYNC_*` or `MEMORIX_RERANK_CANDIDATE_LIMIT`, move those settings to your shell or `~/.memorix/.env` first. [Upgrade and recovery](docs/SETUP.md#upgrade-and-recovery)
 
 [Smaller install](docs/SETUP.md#smaller-install) · [Choose your agent](docs/SETUP.md#agent-setup-commands) · [Manual MCP setup](docs/SETUP.md#4-manual-mcp-client-setup)
 
@@ -203,15 +210,15 @@ npm install -g memorix
 
 ### 1. Connect one assistant
 
-For WorkBuddy, preview the change, install the MCP entry and check it. Restart WorkBuddy and allow the server in the MCP panel if prompted.
+Try WorkBuddy in one trusted repository. Preview the change, add the memory tools, then check the entry. This leaves your instructions and hooks alone.
 
 ```sh
-memorix setup --agent workbuddy --global --dry-run
-memorix setup --agent workbuddy --global
-memorix doctor agents --agent workbuddy --scope global
+memorix setup --agent workbuddy --mcp-only --mcp stdio --dry-run
+memorix setup --agent workbuddy --mcp-only --mcp stdio
+memorix doctor agents --agent workbuddy --scope project
 ```
 
-This writes only `~/.workbuddy/mcp.json`. For a project install, omit `--global` to use `.workbuddy/mcp.json` and optional `AGENTS.md` guidance. WorkBuddy and CodeBuddy Code use different installers.
+Restart WorkBuddy and approve the server if prompted. This adds an entry to `.workbuddy/mcp.json`. For CodeBuddy Code use `codebuddy`. To disconnect, run the setup command again with `--remove`. [How removal works](docs/SETUP.md#try-one-agent)
 
 ### 2. Save one project setting
 
@@ -244,16 +251,46 @@ Using another client? [Find its config file and verification steps](docs/CLIENT_
 
 | When you need to… | What to use |
 | --- | --- |
-| Reproduce a build on a particular machine | Store the exact path, flag or convention under a topic key. Look it up without reconstructing the chat. |
+| Remember a machine-specific setting | Keep a [local note](docs/LOCAL_CONTEXT_AND_REPAIRS.md#share-one-connection-note-across-selected-checkouts) and grant access only to the checkouts that need it. |
+| Avoid repeating a failed fix | Memcode can surface a [verified repair](docs/LOCAL_CONTEXT_AND_REPAIRS.md#a-passing-run-has-a-scope) when the same test suite fails again. |
+| Work on two machines | [Sync selected projects](docs/CONFIGURATION.md#optional-store-sync) with a relay you control. Add `--pull-only` for a device that should only receive updates. |
 | Undo a mistaken topic update | Inspect [previous versions](docs/API_REFERENCE.md#topic-history) and restore the right one as a new revision. |
 | Check why a workaround exists | Follow a memory back to its source, related commits and code symbols. |
 | Decide if old advice still applies | Check the current decision or look up the rule that was valid on a particular date. |
 | Resume a task in another assistant | Ask for a short task brief, then open the original records you need. |
 | Share lessons with a team | Review the evidence, choose a scope and export a readable Markdown view. |
 
-**Building your own assistant?** The opt-in [Companion SDK](docs/COMPANION.md) remembers a user's preferences between sessions. You can pause recall, inspect active records, correct a fact or withdraw it. The reader can consult more evidence once, within a budget you set. Use a separate workspace for each authenticated owner.
+**What if the meeting moves?** In `memorix assistant --profile work`, enter one line at a time.
 
-[Browse the full capability and command reference](docs/API_REFERENCE.md#capability-guide) · [All 2.6.0 changes](CHANGELOG.md#260---2026-12-26)
+```text
+Our design review room is Maple.
+Our design review time is Tuesday at 10 am.
+Correction, our design review room is Cedar.
+/exit
+```
+
+Open the same profile again and ask `What time and room for the design review?` You should see Cedar and Tuesday at 10 am. Use `/list` to inspect notes or `/forget 1` to withdraw note 1. Choose `--profile home` for a separate notebook.
+
+The CLI returns matching notes. To use them in a chat app, enable `everyday: true` in the [Companion SDK](docs/COMPANION.md#integrate-everyday-memory) for each consenting user in a separate workspace. Automatic notes expire after 30 days by default. Start with `Remember` to keep a note until you withdraw it.
+
+[Browse the full capability and command reference](docs/API_REFERENCE.md#capability-guide) · [All 2.7.0 changes](CHANGELOG.md#270---2026-12-29)
+
+<h3 id="visual-replay">Embodied memory · experimental preview</h3>
+
+Could an assistant recognize the same shelf after the lighting changes? Replay four cases with synthetic fingerprints and a temporary database. See when it retrieves an observation, asks for a fresh check or stays silent. No hardware, Python or model key required.
+
+```sh
+npx --yes --package=memorix@2.7.0 memorix-replay-demo
+```
+
+A separate offline test used 95 archived windows. Under the same thumbnail tone change, correct matches rose **from 37 to 94**. With shadow, noise and a tone change together, 61 matched. Approximate matches only suggest what to review.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/visual-replay-dark.svg">
+  <img src="assets/visual-replay.svg" alt="Correct matches out of 95 windows under changes in lighting and noise" width="100%">
+</picture>
+
+[Replay guide and limitations](docs/REPLAY.md) · [Agent client checks](docs/AGENT_CLIENT_ACCEPTANCE.md)
 
 <h3 id="benchmarks">Local benchmarks</h3>
 
@@ -318,11 +355,13 @@ memcode -p "summarize this repo"
 
 See [docs/MEMCODE.md](docs/MEMCODE.md) for the full memcode guide.
 
-Use `memcode --memory-mode manual` to read and update these notes on request with automatic recall and capture turned off. [Compare the four modes](docs/MEMCODE.md#automatic-memory-modes)
+**Keep a personal notebook.** In a trusted checkout, run `/memory local auto on` in Memcode’s automatic mode. Say “My Atlas exports always go to /media/east.” Ask where they go in a new chat in that checkout. Use `/memory local auto off` to pause or `/memory local list` to review. Notes are plain text. Keep passwords in a password manager. [Access and deletion](docs/LOCAL_CONTEXT_AND_REPAIRS.md) · [Four memory modes](docs/MEMCODE.md#automatic-memory-modes)
 
 <h2 id="configuration"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-configuration.svg"><img src="assets/tags/section-configuration.svg" alt="Configuration" height="32" /></picture></h2>
 
-Run `memorix init --global` to create `~/.memorix/config.toml` for personal settings. Share project preferences in `memorix.toml` at the Git root. Keep keys in your personal file or environment. Never store credentials in project memory. Connected agents may send recalled text to their model provider.
+Run `memorix init --defaults` to create `~/.memorix/config.toml` without changing an existing file. For an interactive setup, use `memorix init --global`. Keep keys in your private configuration or shell. Recalled text can reach the assistant’s model.
+
+**When should memory appear?** [Supported prompt hooks](docs/CONFIGURATION.md#automatic-prompt-recall) in `auto` mode offer one relevant hint and stay quiet on weak or ambiguous matches. MCP-only setup leaves lookup to the assistant. [Version 2.7.0](docs/SETUP.md#quiet-recall-in-a-new-installation) enables this for a fresh supported global setup. Personal notes require separate permission.
 
 **Thinking levels.** Memcode and background memory processing each default to `off`. Choose `off`, `minimal`, `low`, `medium`, `high` or `xhigh` separately. Edit the existing sections in your user file.
 
@@ -336,7 +375,7 @@ thinking = "off"
 
 In Memcode, `/thinking` lists the levels your model supports. Use `memcode --thinking high` for one launch. Restored sessions and saved Memcode preferences take priority over the TOML default. Models that require reasoning may use the lowest supported level. [Provider behavior](docs/CONFIGURATION.md#thinking-levels)
 
-Run `memorix config models` to see which settings are active. [Preview an environment variable migration](docs/CONFIGURATION.md#moving-model-settings-into-one-file) · [Provider settings](docs/CONFIGURATION.md) · [Hopscotch](docs/CONFIGURATION.md#hopscotch-memory-preset)
+Run `memorix config models` to see which settings are active. [Preview an environment variable migration](docs/CONFIGURATION.md#moving-model-settings-into-one-file) · [Provider settings](docs/CONFIGURATION.md) · [Hopscotch](docs/CONFIGURATION.md#hopscotch-memory-preset) · [TrustedRouter](docs/CONFIGURATION.md#trustedrouter-memory-preset)
 
 <h2 id="runtime-modes"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-runtime.svg"><img src="assets/tags/section-runtime.svg" alt="Runtime Modes" height="32" /></picture></h2>
 
@@ -348,7 +387,7 @@ Run `memorix config models` to see which settings are active. [Preview an enviro
 | Open interactive terminal control plane | `memorix workbench` |
 | Launch built-in terminal Coding Agent (`memcode`) | `memorix` or `memcode` |
 
-Manual stdio uses `micro` (8 tools). Generated stdio entries use `lite` (21 tools). [Compare runtimes](docs/SETUP.md#3-choose-your-runtime) · [CLI and Markdown export](docs/API_REFERENCE.md#cli-recipes) · [Media](docs/API_REFERENCE.md#memorix-media) · [Uninstall](docs/SETUP.md#8-uninstall)
+Manual stdio and `--mcp-only --mcp stdio` use `micro` (8 tools). Standard generated stdio entries use `lite` (21 tools). [Compare runtimes](docs/SETUP.md#3-choose-your-runtime) · [CLI and Markdown export](docs/API_REFERENCE.md#cli-recipes) · [Media](docs/API_REFERENCE.md#memorix-media) · [Uninstall](docs/SETUP.md#8-uninstall)
 
 <h2 id="docker"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-docker.svg"><img src="assets/tags/section-docker.svg" alt="Docker" height="32" /></picture></h2>
 

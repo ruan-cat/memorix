@@ -50,6 +50,26 @@ describe('SQLite persistent lexical index', () => {
     expect(await store.searchLexical({ ...options, prefix: true, query: 'Lumen*' })).toEqual([]);
   });
 
+  it('keeps numbered topic keys exact and scoped when HTTP prefixes are enabled', async () => {
+    const key = 'workflow/engineering-round27';
+    const title = '阶段 1 工作交接';
+    await store.insert(observation({ id: 31, title, topicKey: key }));
+    await store.insert(observation({ id: 32, title: title + ' round270', topicKey: key + '0' }));
+    await store.insert(observation({ id: 33, title, topicKey: key, projectId: 'project-beta' }));
+    const scoped = { projectId: 'project-alpha', limit: 10, prefix: true };
+    const exact = await store.searchLexical({ ...scoped, query: 'round27', prefix: false });
+    expect(exact.map(hit => hit.observation.id)).toEqual([31]);
+    for (const query of ['round27', title + ' round27']) {
+      const hits = await store.searchLexical({ ...scoped, query });
+      expect(hits.map(hit => hit.observation.id), query).toEqual([31]);
+    }
+    await store.insert(observation({ id: 34, title, topicKey: 'private/engineering-round27', visibility: 'personal' }));
+    await store.insert(observation({ id: 35, title, topicKey: 'candidate/engineering-round27', admissionState: 'candidate' }));
+    const eligible = await store.searchLexical({ ...scoped, query: title + ' round27', backgroundRecall: true });
+    expect(eligible.map(hit => hit.observation.id)).toEqual([31]);
+    expect(await store.searchLexical({ ...scoped, query: title + ' round92' })).toEqual([]);
+  });
+
   it('keeps lexical results current across insert, update, and delete', async () => {
     await store.insert(observation());
     expect(store.hasLexicalIndex()).toBe(true);
@@ -124,6 +144,58 @@ describe('SQLite persistent lexical index', () => {
     await expect(store.searchLexical({ query: 'db-preflight', projectId: 'project-alpha', limit: 10 }))
       .resolves.toEqual([expect.objectContaining({ observation: expect.objectContaining({ id: 1 }) })]);
   });
+
+  it('searches topic keys containing numeric identifiers without matching neighboring numbers', async () => {
+    await store.insert(observation({
+      id: 20,
+      title: '阶段 1/5 · 跨窗口日常记忆与工作交接验收',
+      narrative: 'Validate retrieval across windows and carry over daily work.',
+      topicKey: 'workflow/engineering-round27',
+    }));
+    await store.insert(observation({
+      id: 21,
+      title: 'Round 20 adaptive retrieval',
+      narrative: 'Older retrieval tuning notes.',
+      topicKey: 'workflow/engineering-round20',
+    }));
+
+    const byIdentifier = await store.searchLexical({
+      query: 'round27',
+      projectId: 'project-alpha',
+      limit: 10,
+    });
+    expect(byIdentifier.map((hit) => hit.observation.id)).toContain(20);
+    expect(byIdentifier.map((hit) => hit.observation.id)).not.toContain(21);
+
+    const mixed = await store.searchLexical({
+      query: '阶段 1 工作交接 round27',
+      projectId: 'project-alpha',
+      limit: 10,
+    });
+    expect(mixed.map((hit) => hit.observation.id)).toContain(20);
+    expect(mixed.map((hit) => hit.observation.id)).not.toContain(21);
+    await expect(store.searchLexical({
+      query: '阶段 1 工作交接 round92',
+      projectId: 'project-alpha',
+      limit: 10,
+    })).resolves.toEqual([]);
+    const updated = observation({
+      id: 20,
+      title: '阶段 1/5 · 跨窗口日常记忆与工作交接验收',
+      narrative: 'Verify retrieval and work handoff across windows.',
+      topicKey: 'workflow/engineering-round92',
+    });
+    await store.update(updated);
+    await expect(store.searchLexical({ query: 'round27', projectId: 'project-alpha', limit: 10 }))
+      .resolves.toEqual([]);
+    await expect(store.searchLexical({ query: 'round92', projectId: 'project-alpha', limit: 10 }))
+      .resolves.toEqual([expect.objectContaining({ observation: expect.objectContaining({ id: 20 }) })]);
+    await store.remove(20);
+    await expect(store.searchLexical({ query: 'round92', projectId: 'project-alpha', limit: 10 }))
+      .resolves.toEqual([]);
+    await expect(store.searchLexical({ query: 'unrelated nebula', projectId: 'project-alpha', limit: 10 }))
+      .resolves.toEqual([]);
+  });
 });
 
 describe('initializeObservationLexicalIndex under contention', () => {
@@ -152,6 +224,32 @@ describe('initializeObservationLexicalIndex under contention', () => {
     expect(initializeObservationLexicalIndex(flaky)).toBe(true);
     expect(execCalls).toBeGreaterThan(1);
     expect(isObservationLexicalIndexEnabled(flaky)).toBe(true);
+  });
+
+  it('rolls back first topic-key index creation when the initial backfill fails', () => {
+    const realDb = getDatabase(dataDir);
+    realDb.exec(`
+      DROP TRIGGER IF EXISTS observations_topic_fts_ai;
+      DROP TRIGGER IF EXISTS observations_topic_fts_ad;
+      DROP TRIGGER IF EXISTS observations_topic_fts_au;
+      DROP TABLE IF EXISTS observations_topic_fts;
+    `);
+    const failingBackfill = {
+      exec: (sql: string) => {
+        if (sql.includes('observations_topic_fts') && sql.includes("VALUES ('rebuild')")) {
+          throw Object.assign(new Error('database is locked during topic backfill'), { code: 'SQLITE_BUSY' });
+        }
+        return realDb.exec(sql);
+      },
+      prepare: (sql: string) => realDb.prepare(sql),
+      transaction: (run: () => number) => realDb.transaction(run),
+    };
+
+    expect(initializeObservationLexicalIndex(failingBackfill)).toBe(true);
+    expect(realDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='observations_topic_fts'").get())
+      .toBeUndefined();
+    expect(realDb.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='trigger' AND name LIKE 'observations_topic_fts_%'").get()?.count)
+      .toBe(0);
   });
 
   it('does not retry a non-transient failure, and caches it as unavailable', () => {

@@ -7,10 +7,12 @@ import { getCliVersion } from '../../src/cli/version.js';
 
 import setupCommand, {
   buildSetupPlan,
+  promptRecallHint,
   getSetupIntegrationRows,
+  getMcpAdapter,
   installAntigravityPluginPackage,
   installMcpConfig,
-  installGeminiExtensionPackage,
+  prepareGeminiExtensionPackage,
   installHermesPluginPackage,
   installAgentSetup,
   installCodeBuddyPluginPackage,
@@ -24,6 +26,98 @@ import setupCommand, {
   getSetupAgentTargets,
   rewriteBundledMemorixMcpToHttp,
 } from '../../src/cli/commands/setup.js';
+import { directMcpContent, directTargets } from '../../src/cli/commands/direct-mcp.js';
+
+it.each([...directTargets])('adds and removes the direct %s server without changing other entries', (agent) => {
+  if (agent === 'memcode') throw new Error('Memcode is a native integration');
+  const adapter = getMcpAdapter(agent);
+  const original = adapter.generate([{ name: 'other', command: 'other', args: ['serve'] }]);
+  const next = adapter.generate([{ name: 'memorix', command: 'memorix', args: ['serve', '--mode', 'micro'] }]);
+  const installed = directMcpContent(agent, original, next, false);
+  expect(directMcpContent(agent, installed, next, false)).toBe(installed);
+  expect(adapter.parse(installed).map(s => s.name).sort()).toEqual(['memorix', 'other']);
+  const removed = directMcpContent(agent, installed, next, true);
+  expect(adapter.parse(removed)).toEqual(adapter.parse(original));
+  expect(directMcpContent(agent, removed, next, true)).toBe(removed);
+});
+
+it('upgrades the old direct Codex entry without copying local paths or overwriting custom allowlists', () => {
+  const original = '[mcp_servers.memorix]\ncommand = "memorix"\nargs = ["serve", "--mode", "micro"]\n';
+  const installed = directMcpContent('codex', original, original, false);
+  expect(installed).toBe(original + 'env_vars = ["MEMORIX_DATA_DIR"]\n');
+  expect(directMcpContent('codex', installed, original, true)).toBe('');
+  expect(() => directMcpContent('codex', original + 'env_vars = ["CUSTOM"]', original, false)).toThrow(/preserved/);
+});
+
+it('distinguishes MCP-only setup from opt-in automatic prompt recall', () => {
+  expect(promptRecallHint(buildSetupPlan({ agent: 'codex', mcpOnly: true }))).toContain('MCP tools alone');
+  expect(promptRecallHint(buildSetupPlan({ agent: 'codex', global: true }))).toContain('inject = "auto"');
+  expect(promptRecallHint(buildSetupPlan({ agent: 'workbuddy' }))).toContain('No automatic');
+  expect(promptRecallHint(buildSetupPlan({ agent: 'cursor' }))).toContain('No automatic prompt injection');
+});
+
+it('offers reversible tools-only setup with no instructions or hooks', async () => {
+  const dir = makeTmpDir();
+  const cwd = process.cwd();
+  try {
+    process.chdir(dir);
+    const plan = buildSetupPlan({ agent: 'workbuddy', mcpOnly: true });
+    expect(plan.actions).toEqual(['mcp-stdio']);
+    const file = '.workbuddy/mcp.json';
+    await fs.mkdir('.workbuddy');
+    const other = { mcpServers: { existing: { command: 'other' } }, editor: true };
+    await fs.writeFile(file, JSON.stringify(other));
+    await installAgentSetup('workbuddy', plan, false);
+    const config = JSON.parse(await fs.readFile(file, 'utf8'));
+    expect(config.mcpServers.memorix.args).toEqual(['serve', '--mode', 'micro']);
+    expect(await fs.readdir('.')).toEqual(['.workbuddy']);
+    const remove = buildSetupPlan({ agent: 'workbuddy', mcpOnly: true, remove: true });
+    await installAgentSetup('workbuddy', remove, false);
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual(other);
+    config.mcpServers.memorix.disabled = true;
+    await fs.writeFile(file, JSON.stringify(config));
+    for (const action of [plan, remove]) await expect(installAgentSetup('workbuddy', action, false)).rejects.toThrow(/preserved/);
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual(config);
+  } finally {
+    process.chdir(cwd);
+    await cleanup(dir);
+  }
+});
+
+it('preserves the OpenCode V2 server map and custom fields on repeated setup', async () => {
+  const dir = makeTmpDir();
+  try {
+    const file = path.join(dir, 'opencode.json');
+    const servers = { other: { type: 'local', command: ['other'] }, memorix: {
+      type: 'local', command: ['memorix', 'serve', '--mode', 'lite'], disabled: true, environment: { CUSTOM: 'retained' },
+    } };
+    await fs.writeFile(file, JSON.stringify({ mcp: { servers } }));
+    await installMcpConfig({ agent: 'opencode', projectRoot: dir, mcp: 'stdio' });
+    expect(JSON.parse(await fs.readFile(file, 'utf8')).mcp).toEqual({ servers });
+  } finally { await cleanup(dir); }
+});
+
+it('protects the existing Codex marketplace on plugin upgrades', async () => {
+  const homeDir = makeTmpDir();
+  try {
+    const file = path.join(homeDir, '.agents/plugins/marketplace.json');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, '{"plugins":{}}');
+    await expect(installPluginPackage({ agent: 'codex', homeDir })).rejects.toThrow(/marketplace preserved/);
+    expect(await fs.readFile(file, 'utf8')).toBe('{"plugins":{}}');
+  } finally { await cleanup(homeDir); }
+});
+
+it('protects invalid Hermes settings on plugin upgrades', async () => {
+  const homeDir = makeTmpDir();
+  try {
+    await fs.mkdir(path.join(homeDir, '.hermes'));
+    const config = path.join(homeDir, '.hermes/config.yaml');
+    await fs.writeFile(config, 'model: [invalid');
+    await expect(installHermesPluginPackage({ homeDir })).rejects.toThrow(/preserv|refus/i);
+    expect(await fs.readFile(config, 'utf8')).toBe('model: [invalid');
+  } finally { await fs.rm(homeDir, { recursive: true, force: true }); }
+});
 
 function makeTmpDir(): string {
   return fsSync.mkdtempSync(path.join(os.tmpdir(), 'memorix-setup-test-'));
@@ -53,6 +147,10 @@ async function expectOfficialSkills(skillsRoot: string): Promise<void> {
 }
 
 describe('setup command planning', () => {
+  it.each(['claude'] as const)('avoids duplicate global guidance for %s packages', agent => {
+    expect(buildSetupPlan({ agent, global: true, plugin: true }).actions).not.toContain('project-guidance');
+    expect(buildSetupPlan({ agent, global: false, plugin: false }).actions).toContain('project-guidance');
+  });
   it('does not modify the project during setup dry-run', async () => {
     const tmpDir = makeTmpDir();
     const originalCwd = process.cwd();
@@ -100,6 +198,8 @@ describe('setup command planning', () => {
 
   it('keeps Codex project setup plugin-only and leaves .codex untouched', () => {
     const plan = buildSetupPlan({ agent: 'codex', mcp: 'stdio' });
+    expect(plan.actions).toEqual([]);
+    expect(plan).toMatchObject({ includeHooks: false, includeRules: false, includePlugin: false });
     expect(plan.mcp).toBe('stdio');
     expect(plan.actions).not.toContain('plugin-package');
     expect(plan.actions).not.toContain('project-guidance');
@@ -130,9 +230,57 @@ describe('setup command planning', () => {
   });
 
   it('treats HTTP as an explicit advanced transport', () => {
-    const plan = buildSetupPlan({ agent: 'codex', mcp: 'http' });
+    expect(buildSetupPlan({ agent: 'codex', mcp: 'http' }).actions).toEqual([]);
+    const plan = buildSetupPlan({ agent: 'codex', mcp: 'http', mcpOnly: true });
     expect(plan.mcp).toBe('http');
     expect(plan.actions).toContain('http-control-plane');
+  });
+
+  it('adds only project Codex MCP on explicit opt-in and preserves overrides', async () => {
+    const dir = makeTmpDir();
+    const original = process.cwd();
+    try {
+      process.chdir(dir);
+      await fs.mkdir('.codex');
+      const file = '.codex/config.toml';
+      const before = 'model = "mine"\n[mcp_servers.other]\ncommand = "other"\n';
+      await fs.writeFile(file, before);
+      const plan = buildSetupPlan({ agent: 'codex', mcpOnly: true });
+      expect(plan.actions).toEqual(['mcp-stdio']);
+      await installAgentSetup('codex', plan, false);
+      const first = await fs.readFile(file, 'utf8');
+      expect(first).toContain(before);
+      expect(first).toContain('args = ["serve", "--mode", "micro"]');
+      await installAgentSetup('codex', plan, false);
+      expect(await fs.readFile(file, 'utf8')).toBe(first);
+      expect(await fs.readdir('.codex')).toEqual(['config.toml']);
+      expect(fsSync.existsSync('AGENTS.md')).toBe(false);
+      const disabled = first + 'enabled = false\n';
+      await fs.writeFile(file, disabled);
+      await expect(installAgentSetup('codex', plan, false)).rejects.toThrow('preserved');
+      expect(await fs.readFile(file, 'utf8')).toBe(disabled);
+    } finally {
+      process.chdir(original);
+      await cleanup(dir);
+    }
+  });
+
+  it('honors --noRules even when Claude hooks are installed', async () => {
+    const dir = makeTmpDir();
+    const original = process.cwd();
+    try {
+      process.chdir(dir);
+      const plan = buildSetupPlan({ agent: 'claude', rules: false, mcp: 'none' });
+      await installAgentSetup('claude', plan, false);
+      expect(fsSync.existsSync('.claude')).toBe(true);
+      expect(fsSync.existsSync('CLAUDE.md')).toBe(false);
+      await fs.writeFile('CLAUDE.md', '# Personal instructions\n');
+      await installAgentSetup('claude', plan, false);
+      expect(await fs.readFile('CLAUDE.md', 'utf8')).toBe('# Personal instructions\n');
+    } finally {
+      process.chdir(original);
+      await cleanup(dir);
+    }
   });
 
   it('keeps Claude guidance while honoring --noHooks', async () => {
@@ -176,7 +324,7 @@ describe('setup command planning', () => {
   it('uses official package or extension lanes where supported', () => {
     expect(buildSetupPlan({ agent: 'copilot', mcp: 'stdio', global: true }).actions).toContain('plugin-package');
     expect(buildSetupPlan({ agent: 'cursor', mcp: 'stdio' }).actions).not.toContain('plugin-package');
-    expect(buildSetupPlan({ agent: 'gemini-cli', mcp: 'stdio' }).actions).toContain('extension-package');
+    expect(buildSetupPlan({ agent: 'gemini-cli', mcp: 'stdio' }).actions).toEqual(['mcp-stdio', 'project-guidance', 'hooks']);
     expect(buildSetupPlan({ agent: 'opencode', mcp: 'stdio' }).actions).toContain('opencode-local-plugin');
     expect(buildSetupPlan({ agent: 'pi', mcp: 'none' }).actions).toContain('pi-package');
     expect(buildSetupPlan({ agent: 'windsurf', mcp: 'stdio' }).actions).not.toContain('plugin-package');
@@ -231,7 +379,7 @@ describe('setup command planning', () => {
       status: 'ready',
     });
     expect(rows.find((row) => row.agent === 'gemini-cli')).toMatchObject({
-      entry: 'official-extension',
+      entry: 'official-config',
       status: 'ready',
     });
     expect(rows.find((row) => row.agent === 'antigravity')).toMatchObject({
@@ -324,6 +472,9 @@ describe('plugin package installer', () => {
       const pluginManifest = JSON.parse(await fs.readFile(manifest, 'utf-8'));
       expect(pluginManifest.name).toBe('memorix');
       expect(pluginManifest.skills).toContain('./skills/memorix-troubleshooting');
+      const help = await fs.readFile(path.join(result.pluginPath, 'SKILL.md'), 'utf8');
+      expect(help).toContain('disable-model-invocation: true');
+      expect(help).not.toContain('Default Loop');
       expect(JSON.parse(await fs.readFile(mcpConfig, 'utf-8')).mcpServers.memorix).toMatchObject({
         command: 'memorix',
         args: ['serve', '--mode', 'lite'],
@@ -680,7 +831,8 @@ describe('plugin package installer', () => {
         url: 'http://localhost:3211/mcp',
       });
 
-      const geminiExt = await installGeminiExtensionPackage({ homeDir: tmpDir });
+      const geminiExt = await prepareGeminiExtensionPackage({ homeDir: tmpDir });
+      expect(await fs.readdir(path.join(geminiExt.extensionPath, 'skills'))).toHaveLength(7);
       await rewriteBundledMemorixMcpToHttp(geminiExt.extensionPath, { agent: 'gemini-cli' });
       const geminiMcp = JSON.parse(await fs.readFile(path.join(geminiExt.extensionPath, 'gemini-extension.json'), 'utf-8'));
       expect(geminiMcp.mcpServers.memorix).toEqual({
@@ -885,14 +1037,15 @@ describe('extension package installer', () => {
     }
   });
 
-  it('installs the Gemini CLI extension package into the official extension folder', async () => {
+  it('stages the optional Gemini extension outside the host integrity directory', async () => {
     const tmpDir = makeTmpDir();
     try {
-      const result = await installGeminiExtensionPackage({
+      const result = await prepareGeminiExtensionPackage({
         homeDir: tmpDir,
       });
 
-      const extensionPath = path.join(tmpDir, '.gemini', 'extensions', 'memorix');
+      const extensionPath = path.join(tmpDir, '.memorix', 'packages', 'gemini', 'memorix');
+      expect(fsSync.existsSync(path.join(tmpDir, '.gemini', 'extensions'))).toBe(false);
       const manifest = path.join(extensionPath, 'gemini-extension.json');
       const contextFile = path.join(extensionPath, 'GEMINI.md');
 
@@ -991,7 +1144,7 @@ describe('extension package installer', () => {
       expect(pluginCode).toContain('ctx.register_hook("pre_llm_call"');
       expect(pluginCode).toContain('ctx.register_command("memorix"');
       expect(pluginCode).toContain('ctx.register_cli_command("memorix"');
-      expect(pluginCode).toContain('ctx.register_skill(child.name, str(skill_path))');
+      expect(pluginCode).toContain('ctx.register_skill(child.name, skill_path)');
       expect(pluginCode).not.toContain('skill_path.read_text');
       expect(manifest).toContain('  - memorix-troubleshooting');
       expect(config).toContain('enabled:');

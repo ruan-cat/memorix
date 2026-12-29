@@ -8,6 +8,8 @@ Memorix uses TOML as its main configuration model:
 The project file is loaded only after Memorix has resolved the real project root
 from `.git`. Config files do not decide project identity.
 
+`memorix init --defaults` creates a starter file for the current user. For shared defaults run `memorix init --project --defaults` at the Git root. Existing files stay intact. No model is required to test basic memory. Run `memorix config models` to inspect which source supplied each setting. Use `memorix config migrate --global --models` to preview importing existing model environment variables. Add `--apply` only after checking the preview. Keep keys in private settings.
+
 Legacy `memorix.yml`, `.env`, and `~/.memorix/config.json` files are still read
 for compatibility, but new setup flows and docs use TOML.
 
@@ -151,6 +153,11 @@ search falls back to lexical retrieval without calling the embedding API.
 For a cold API configuration, provide the matching embedding dimensions or
 retain the provider's cached dimensions.
 
+The standard HTTP lexical path supports a single English word as a prefix.
+For example, `Lumen` can find `Lumen57`. Use the complete identifier when
+mixing letters and digits. A query for `round27` no longer expands to `round270`.
+The [dedicated project reader](REMOTE_READER.md#read-scope) has its own search scope.
+
 Background vector backfill is off by default in `memorix serve-http`.
 Pass `--vector-backfill-limit 24` to allow up to 24 document attempts for
 the lifetime of that server process. All projects and HTTP sessions share the
@@ -169,6 +176,10 @@ models, memory behavior, or server defaults.
 ## Configuration Lanes
 
 The experimental [remote CLI profile](REMOTE_READER.md#manual-cli-reads) is selected only by the user's `~/.memorix/remote.json`. It is independent of the TOML lanes below. Keep the separate device key private. A project file cannot select this endpoint.
+
+The local `assistant` notebook requires a separate home without a remote
+profile. With a remote profile enabled the CLI rejects unsupported commands
+without creating a local notebook.
 
 The profile defaults to read-only. [Remote project writes](REMOTE_READER.md#manual-cli-writes) also require `"write": true`, an operator-issued write grant for the origin and a dedicated `serve-http --remote-read-write` listener. A selected but unavailable service never queues or redirects writes to the local database.
 
@@ -452,6 +463,52 @@ model registry is unchanged. The default model is text-only, so image analysis
 needs an explicitly selected vision model (for example
 `google-aistudio/gemini-4-neon`).
 
+### Direct OpenAI model
+
+If no model is specified, the direct OpenAI preset uses `gpt-5.6-luna`, the
+[recommended replacement](https://developers.openai.com/api/docs/deprecations)
+for `gpt-4.1-nano`. A configured model always wins. Remove a retired model
+override or select a model available to your account.
+
+### TrustedRouter memory preset
+
+[TrustedRouter](https://trustedrouter.com) is an OpenAI-compatible LLM router.
+It is available in
+`memorix init` and the configuration TUI as an optional memory LLM preset.
+
+```toml
+[memory.llm]
+provider = "trustedrouter"
+model = "deepseek/deepseek-v4-flash"
+```
+
+The preset uses `https://api.trustedrouter.com/v1` and the existing
+OpenAI-compatible chat completion transport. Set `TRUSTEDROUTER_API_KEY` or
+`MEMORIX_LLM_API_KEY`, or store `api_key` in your private global config. Keep
+credentials out of project TOML. Explicit `model` and `base_url` overrides
+still apply. Requests are billed to your TrustedRouter account, so memory
+processing with this preset may incur charges. Memory requests carry a fixed
+`X-Title: Memorix` header that names the app.
+
+`model` accepts any chat model ID from the public list at
+https://api.trustedrouter.com/v1/models, for example `openai/gpt-6.2-sol`,
+`anthropic/claude-sonnet-5.5`, `google/gemini-3.8-flash` or
+`z-ai/glm-5.3-flash`. See https://trustedrouter.com/docs and create a key at
+https://trustedrouter.com/console/api-keys.
+
+`TRUSTEDROUTER_API_KEY` is used only when this memory preset is selected, and
+the preset does not borrow other providers' keys. Setting the key alone does
+not enable paid background memory processing.
+
+When `[agent]` is omitted, memcode's agent lane falls back to `[memory.llm]`
+field by field, so it also uses TrustedRouter, this model and the same key. To
+keep the agent on a different provider, configure `[agent]` with its own
+`provider`, `model`, `base_url` and `api_key`.
+
+Embeddings and memcode's model registry are unchanged. The default model is
+text-only, so image analysis needs an explicitly selected vision model (for
+example `google/gemini-4-neon`).
+
 ### OrcaRouter custom endpoint
 
 OrcaRouter works through the generic OpenAI-compatible gateway path. Keep the
@@ -614,6 +671,18 @@ or timeout, Memorix keeps the original order and does not fall through to
 LLM rerank. LLM rerank remains available when HTTP rerank is off, on the
 existing thorough/heavy/ambiguous gate.
 
+For explicit `thorough` searches, set `MEMORIX_RERANK_CANDIDATE_LIMIT=10`
+to let the HTTP reranker consider up to ten eligible candidates even when
+you request five results. The default is five. Only decimal integers from
+6 through 10 opt into expansion. Other values keep the default behavior.
+The search must already qualify for HTTP reranking and request at least
+three results. The setting uses available candidates and does not fetch
+more records. It does not expand automatic recall or LLM reranking.
+
+A wider window can send additional titles and narrative excerpts (up to
+200 characters each) to the configured endpoint, increasing latency and
+provider costs. Unset the variable to restore the default window.
+
 Image analysis (visual description for ingested images) runs on the LLM lane
 through an OpenAI-compatible vision endpoint, so it can also use OpenRouter
 with a multimodal model — for example `qwen/qwen3-vl-8b-instruct` via
@@ -688,7 +757,7 @@ Runtime memory behavior.
 
 Common keys:
 
-- `inject = "minimal"` (`full`, `minimal`, `silent`)
+- `inject = "minimal"` (`full`, `minimal`, `auto`, `silent`)
 - `formation = "active"` (`active`, `shadow`, `fallback`)
 - `auto_cleanup = true` schedules startup maintenance, including retention,
   consolidation, long-term memory maintenance and reflection. Background
@@ -700,6 +769,48 @@ Common keys:
 The same values are available in legacy YAML under `behavior.*`. Existing
 `~/.memorix/config.json` behavior settings are retained only as a fallback for
 older installs.
+
+#### Automatic prompt recall
+
+For opt-in, checkout-specific connection notes and paired test evidence, see
+[Local context and repair evidence](LOCAL_CONTEXT_AND_REPAIRS.md).
+
+In a trusted checkout, add this key to the existing `[memory]` section of
+`memorix.toml`. Use `~/.memorix/config.toml` for a user default. Restart any
+resident Memorix service and the host after changing settings.
+
+```toml
+[memory]
+inject = "auto"
+```
+
+This requires a [supported prompt hook](CLIENT_COMPATIBILITY.md#automatic-prompt-recall).
+It suppresses the ordinary startup brief. A question such as “Which port does
+the Orchid worker use?” can trigger local SQLite search in the current project.
+At most one eligible note is supplied with its observation ID. Ties, weak
+matches and a missing index can leave the prompt unchanged. The agent can
+still use MCP to look up more detail. Recovery after compaction is separate.
+
+For imported Git commits, Memorix checks the subject and
+indexed concepts before adding context. A shared filename or package name
+alone is too weak. An exact code symbol or multiple matching subject words
+can qualify one commit. If two leads tie for first place, neither is pushed.
+This also applies to Memcode automatic project retrieval. Explicit search
+can still show both commits. Personal notes keep their existing access rules.
+
+The note budget is 180 tokens including its label and source. Memorix counts
+whole sentences with the selected GPT vocabulary when recognized. For other
+models it estimates from o200k with a 30% margin. The host may count differently.
+Retrieval itself needs no model key. The host can send delivered text to its
+model provider. “Don't use memory” skips this prompt's capture and recall.
+It does not disable later events, explicit tool calls or the host's own logs.
+
+Automatic capture and recall have separate policies. A short setting such as
+“Remember DEV_PORT=2244” can become a private candidate on capture-capable
+hosts. Candidates do not immediately enter shared context. For a decision
+that needs to be available immediately, use `memorix_store` explicitly.
+Change `inject` back to `minimal` to restore the default, or use `silent` for
+no automatic injection. Neither setting removes the capture hooks.
 
 ### `[git]`
 
@@ -789,6 +900,12 @@ Common keys:
 
 ### Optional store sync
 
+Configure `MEMORIX_SYNC_*` in the process environment or your personal
+`~/.memorix/.env`. Move any existing project-local relay settings there before
+upgrading. The project `.env` cannot select a relay, widen a device's project
+list or increase the HTTP reranking window. Before enabling a watcher,
+preview the result with `memorix sync store status` in the intended scope.
+
 Store sync is disabled unless `MEMORIX_SYNC_PROVIDER` is explicitly set. It
 replicates approved project-visible observation events, never the live SQLite
 file or its `-wal` / `-shm` companions. The local SQLite store remains the
@@ -799,9 +916,22 @@ the value is required so operators sharing one remote cannot silently share a
 default namespace.
 
 ```text
-MEMORIX_SYNC_PROVIDER=fs|github|s3|postgres
+MEMORIX_SYNC_PROVIDER=fs|github|s3|postgres|cloudflare
 MEMORIX_SYNC_USER_NAMESPACE=your-stable-user-id   # required with --scope user
+MEMORIX_SYNC_PROJECTS=org/app,org/site            # optional, per device
 ```
+
+`MEMORIX_SYNC_PROJECTS` limits which projects this device exchanges. Notes of
+other projects are neither sent nor stored, and new notes of a listed project
+follow automatically. Removing a project from the list stops the exchange but
+deletes nothing, neither here nor on the relay or other devices. Adding one
+later also fetches its earlier notes that are still on the relay. Leave the
+variable unset to allow every project; a list that names no project is an error.
+The list filters local imports and exports. Anyone with read access to the
+relay can still read all its batches. Use separate relays for different trust
+boundaries. Only credentials recognized by the built-in filter are redacted
+in outbound copies. Prior relay data is unchanged. Rotate previously exposed
+credentials and check backups before resuming sync.
 
 The filesystem relay needs `MEMORIX_SYNC_FS_ROOT`. The GitHub relay needs a
 private relay repository and token:
@@ -824,6 +954,10 @@ MEMORIX_SYNC_S3_REGION=auto
 MEMORIX_SYNC_S3_PREFIX=memorix       # optional, relative key prefix
 ```
 
+For a self-hosted Cloudflare Worker backed by D1, see the
+[Cloudflare relay setup and cost limits](../deploy/cloudflare-sync/README.md).
+This is a separate provider from S3-compatible R2.
+
 S3-compatible and Postgres details are documented in the multi-device sync
 [plan and acceptance contract](MULTI-DEVICE-SYNC-RESEARCH.md). Credentials are
 read from the process environment and are never written to project config or
@@ -833,6 +967,18 @@ publish:
 ```bash
 memorix sync store device rotate
 ```
+
+For automatic sync, run `memorix sync store watch --scope user --interval 300`
+in a process supervisor with the same opt-in relay settings. It does not
+install a service or start automatically with Memorix. Use one watcher per
+local data directory and add `--pull-only` on devices that must not upload.
+Each watcher waits for the previous run to finish. After consecutive errors,
+it doubles the wait up to one hour and resets the interval on success.
+If a pull would replace an unshipped local edit or undo a local deletion,
+it stops without acknowledging the incoming batch. Keep the local changes;
+resolve the conflict before relying on a pull-only replica to be current.
+The watcher uses the current Node.js heap settings; set `NODE_OPTIONS` if
+it needs a larger heap.
 
 Use `memorix sync store status --json` first. It reports the current project
 namespace, eligible/excluded records, pending outbox work, and conflicts without

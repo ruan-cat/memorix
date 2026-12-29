@@ -33,7 +33,11 @@ It also exposes a CLI for terminal workflows. The CLI is not a raw mirror of MCP
 | **Workbench, Dashboard & HTTP** | Interactive terminal TUI, local Web Dashboard, and shared HTTP MCP control plane with preview-first maintenance | `memorix workbench`, `memorix dashboard`, `memorix background start` |
 | **Orchestration & Team Locks** | Multi-worker task planning, worktree isolation, file locks, inbox messaging, and verification gates | `memorix orchestrate`, `memorix team`, `memorix lock` |
 | **Built-in `memcode`, CLI & SDK** | Bundled `memcode` terminal agent with its memory extension, operator CLI, and typed `createMemoryClient()` SDK | `memorix`, `memcode`, `memorix/sdk` |
-| **Optional Multi-Device Sync** | Privacy-filtered event relay (GitHub JSONL, filesystem, S3, or Postgres) keeping local SQLite canonical | `memorix sync store status\|push\|pull` |
+| **[Embodied memory preview](REPLAY.md)** | Inspect isolated visual recall and conflict handling with synthetic data | `memorix-replay-demo` |
+| **[Everyday assistant](COMPANION.md#try-a-local-notebook)** | Try local work and personal notebooks without Git from 2.6.2 onward | `memorix assistant --profile work`, `client.companion({ everyday: true })` |
+| **Verify an installation** | Write, find and read a disposable note across processes | `memorix doctor verify` |
+| **[Local notes and repairs](LOCAL_CONTEXT_AND_REPAIRS.md)** | Control which checkouts may recall a named note and review evidence for a repair | `memorix memory local list`, `memorix memory learn --json` |
+| **Optional Multi-Device Sync** | Privacy-filtered event relay (GitHub JSONL, filesystem, S3, Postgres or Cloudflare Workers/D1) keeping local SQLite canonical | `memorix sync store status\|push\|pull\|watch` |
 
 ## TypeScript SDK
 
@@ -183,6 +187,7 @@ memorix sync store status --json
 memorix sync store push
 memorix sync store pull
 memorix sync store push --scope user
+memorix sync store watch --scope user --interval 300
 memorix sync store device rotate
 memorix ingest image --path ./diagram.png
 memorix media import --path ./architecture.png
@@ -195,14 +200,30 @@ The CLI is for direct terminal use, not a 1:1 mirror of MCP tool names. It does 
 
 `memorix sync store` is an explicit, opt-in multi-device observation relay. It
 uses the current Git project as its namespace by default (`--scope project`),
-or every local project with `--scope user`. It excludes personal/agent-targeted
+or every local project with `--scope user`. `MEMORIX_SYNC_PROJECTS` limits a
+device to the listed project ids. It excludes personal/agent-targeted
 and unqualified records, keeps a local retry outbox, and stores cursors locally.
-The default `status` action is preview-only. GitHub stores immutable JSONL event
+The default `status` action is preview-only. `push` and `pull` sync in both
+directions by default. Use `--pull-only` to prevent uploads or `--push-only`
+to prevent downloads; the flags cannot be combined.
+GitHub stores immutable JSONL event
 blobs; it does not receive `memorix.db`, `memorix.db-wal`, or `memorix.db-shm`.
+`memorix sync store watch` starts an opt-in foreground loop suitable for a
+process supervisor. It syncs immediately, then waits 300 seconds by default
+(`--interval` accepts whole seconds from 5 to 3600). Use `--pull-only` or
+`--push-only` to restrict the direction, and `--dry` to preview changes. With
+`--json`, each completed cycle writes one JSON object to stdout; retry
+warnings go to stderr. Interrupting the command prevents another cycle from
+starting and lets any active transfer finish.
+
 Use `memorix sync store compact --dry --through device=sequence` to preview
 remote log cleanup; add `--yes` only when the acknowledged cutoffs are correct.
 The S3 adapter supports an optional `MEMORIX_SYNC_S3_PREFIX` so several
 independent stores can share one bucket without crossing key spaces.
+
+Credentials recognized by the built-in filter are replaced with `[REDACTED]` in
+the relayed copy only; the local record keeps its original text. Events already
+on the relay are not rewritten, so rotate any credential shared earlier.
 
 ### Saved project topics
 
@@ -1366,6 +1387,20 @@ Coordination state is opt-in project state for tasks, handoff messages, locks, a
 Runtime environment:
 
 - `MEMORIX_SESSION_TIMEOUT_MS` — HTTP MCP session idle timeout in milliseconds. Default: `43200000` (12 hours). Expired session IDs receive a fast `404` with a reinitialize hint. Increase this for long-lived clients, for example `86400000` for 24 hours; set `0` only when the host provides reliable lifecycle cleanup.
+
+### External task handoff
+
+A scheduler can hand off a review through an operator-managed adapter. Keep
+the external inbox credentials with that adapter. Verify the sender and map
+a known repository to a specific project and team member. Deduplicate by
+delivery ID, reject unknown projects, and pass the review request as data.
+The receiving member can use `team_task` for assignment and `team_message`
+for coordination. Send only the approved outcome back to the scheduler.
+
+An external address grants no project membership or permission to run
+commands. The scheduler needs no direct access to the memory store. This
+example describes an integration pattern. Memorix does not provide an email
+service or a built-in bridge to a specific inbox vendor.
 
 ### `team_manage`
 

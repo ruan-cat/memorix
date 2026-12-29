@@ -47,6 +47,9 @@ it('runs remote CLI reads with project isolation and refuses unsupported operati
     expect(explicit.entries).toEqual([expect.objectContaining({ id: f.id })]);
     log.mockClear();
     for (const args of [
+      ['assistant', '--profile', 'personal'],
+      ['memory', 'privacy'],
+      ['knowledge', 'compile'],
       ['search', '--query', 'Birch', '--visibility', 'team'],
       ['memory', 'search', '--query', 'Birch', '--visibility', 'personal'],
       ['memory', 'detail', '--id', String(f.id), '--owner-id', 'same-agent'],

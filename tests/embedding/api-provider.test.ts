@@ -69,7 +69,9 @@ function makeVector(dims: number, seed = 0.1): number[] {
   return Array.from({ length: dims }, (_, i) => Math.sin(seed * (i + 1)));
 }
 
-function resolveFetchUrl(input: RequestInfo | URL): string {
+type FetchInput = Parameters<typeof fetch>[0];
+
+function resolveFetchUrl(input: FetchInput): string {
   if (typeof input === 'string') return input;
   if (input instanceof URL) return input.toString();
   return input.url;
@@ -114,7 +116,7 @@ describe('API Embedding Provider', () => {
       pendingFetchResponses.push(value);
       return mockFetch;
     }) as typeof mockFetch.mockResolvedValueOnce;
-    mockFetch.mockImplementation(async (input: RequestInfo | URL) => {
+    mockFetch.mockImplementation(async (input: FetchInput) => {
       const href = resolveFetchUrl(input);
       if (href.endsWith('/api/version')) return mockOllamaVersionNotFound();
       const next = pendingFetchResponses.shift();
@@ -227,7 +229,7 @@ describe('API Embedding Provider', () => {
       process.env.MEMORIX_EMBEDDING_BASE_URL = 'https://ollama.local:19999/v1';
 
       const dimVec = makeVector(768);
-      mockFetch.mockImplementation(async (input: RequestInfo | URL) => {
+      mockFetch.mockImplementation(async (input: FetchInput) => {
         const href = resolveFetchUrl(input);
         if (href === 'https://ollama.local:19999/api/version') return mockOllamaVersionResponse('0.6.5');
         if (href.endsWith('/api/version')) return mockOllamaVersionNotFound();

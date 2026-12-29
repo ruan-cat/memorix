@@ -5,6 +5,14 @@ export interface CliCommandGuide {
 }
 
 const GUIDES: Record<string, CliCommandGuide> = {
+  assistant: {
+    summary: 'Local notebook for everyday routines. No Git repository or API key required.',
+    usage: ['memorix assistant', 'memorix assistant --profile work', 'memorix assistant --profile personal --json'],
+    notes: [
+      'Enter one sentence or question per line. Use /list to check notes, /forget ID to withdraw one, /pause and /resume for this session, /exit to stop.',
+      'Use only with your own input. Stored notes are plain text. Keep passwords in a password manager.',
+    ],
+  },
   memory: {
     summary: 'Store, search, inspect, resolve, consolidate, and promote project memory.',
     usage: [
@@ -250,6 +258,7 @@ const GUIDES: Record<string, CliCommandGuide> = {
       'memorix sync workspace --action scan',
       'memorix sync store status --json',
       'memorix sync store push|pull [--dry] [--json] [--scope project|user]',
+      'memorix sync store watch [--interval 300] [--scope project|user] [--push-only|--pull-only]',
       'memorix sync store compact --dry --through device=sequence',
       'memorix sync store device rotate',
     ],

@@ -80,6 +80,46 @@ describe('real SQLite multi-device sync', () => {
     storeB.close();
   });
 
+  it.each(['remote update', 'remote deletion', 'local deletion'] as const)(
+    'keeps an unshipped local change during a pull: %s', async (scenario) => {
+      const dataA = await mkdtemp(path.join(os.tmpdir(), 'memorix-sync-conflict-a-'));
+      const dataB = await mkdtemp(path.join(os.tmpdir(), 'memorix-sync-conflict-b-'));
+      const remoteDir = await mkdtemp(path.join(os.tmpdir(), 'memorix-sync-conflict-relay-'));
+      roots.push(dataA, dataB, remoteDir);
+      const storeA = new SqliteBackend();
+      const storeB = new SqliteBackend();
+      await storeA.init(dataA);
+      await storeB.init(dataB);
+      const project = 'org/project';
+      await storeA.insert(observation(1, 'shared fixture'));
+      const a = createSqliteSyncStore(dataA, storeA, project);
+      const b = createSqliteSyncStore(dataB, storeB, project);
+      const relay = () => new FsRemote({ root: remoteDir, namespace: syncNamespace(project) });
+      const push = () => runSync(a, relay(), { deviceId: a.deviceId(), push: true, pull: false, dryRun: false });
+      const pull = (remote = relay()) => runSync(b, remote, { deviceId: b.deviceId(), push: false, pull: true, dryRun: false });
+      await push();
+      await pull();
+      const [local] = await storeB.loadAll();
+      if (scenario === 'remote deletion') await storeA.remove(1);
+      else await storeA.update({ ...(await storeA.getById(1))!, title: 'remote fixture edit' });
+      await push();
+      const remote = relay();
+      const read = remote.pull.bind(remote);
+      remote.pull = async (...args) => {
+        const page = await read(...args);
+        if (scenario === 'local deletion') await storeB.remove(local.id);
+        else await storeB.update({ ...local, title: 'unshipped local fixture edit' });
+        return page;
+      };
+      const cursor = await b.loadCursor();
+      await expect(pull(remote)).rejects.toThrow(/unshipped local change/i);
+      expect(await b.loadCursor()).toEqual(cursor);
+      expect((await storeB.getById(local.id))?.title).toBe(scenario === 'local deletion' ? undefined : 'unshipped local fixture edit');
+      storeA.close();
+      storeB.close();
+    },
+  );
+
   it('replicates every project under --scope user without copying the database', async () => {
     const dataA = await mkdtemp(path.join(os.tmpdir(), 'memorix-sync-user-a-'));
     const dataB = await mkdtemp(path.join(os.tmpdir(), 'memorix-sync-user-b-'));
@@ -197,5 +237,55 @@ describe('real SQLite multi-device sync', () => {
     expect(rotated).not.toBe(originalDevice);
     expect(() => cloned.assertCanPublish()).not.toThrow();
     store.close();
+  });
+
+  it('only relays a redacted copy and keeps the original in the local database', async () => {
+    const secret = 'synthetic-value-1';
+    const dataA = await mkdtemp(path.join(os.tmpdir(), 'memorix-sync-redact-a-'));
+    const dataB = await mkdtemp(path.join(os.tmpdir(), 'memorix-sync-redact-b-'));
+    const remoteDir = await mkdtemp(path.join(os.tmpdir(), 'memorix-sync-redact-relay-'));
+    roots.push(dataA, dataB, remoteDir);
+
+    const storeA = new SqliteBackend();
+    const storeB = new SqliteBackend();
+    await storeA.init(dataA);
+    await storeB.init(dataB);
+    await storeA.insert({ ...observation(1, 'deploy notes'), facts: [`password=${secret}`] });
+
+    const namespace = syncNamespace('org/project');
+    const syncA = createSqliteSyncStore(dataA, storeA, 'org/project');
+    const syncB = createSqliteSyncStore(dataB, storeB, 'org/project');
+    const remote = () => new FsRemote({ root: remoteDir, namespace });
+    const both = { push: true, pull: true, dryRun: false };
+
+    const report = await runSync(syncA, remote(), { deviceId: syncA.deviceId(), ...both });
+    await runSync(syncB, remote(), { deviceId: syncB.deviceId(), ...both });
+    const again = await runSync(syncA, remote(), { deviceId: syncA.deviceId(), ...both });
+
+    expect(report.redacted).toBe(1);
+    expect(again.pushed).toBe(0);
+    expect((await storeA.loadByProject('org/project'))[0].facts).toEqual([`password=${secret}`]);
+    expect((await storeB.loadByProject('org/project'))[0].facts).toEqual(['password=[REDACTED]']);
+
+    // A peer can edit a different field on its redacted copy. Comparing the
+    // raw local hash to the shipped hash would incorrectly block this pull.
+    const peer = (await storeB.loadByProject('org/project'))[0];
+    await storeB.update({ ...peer, title: 'peer edit after redaction' });
+    await runSync(syncB, remote(), { deviceId: syncB.deviceId(), ...both });
+    await runSync(syncA, remote(), { deviceId: syncA.deviceId(), ...both });
+    const restored = (await storeA.loadByProject('org/project'))[0];
+    expect(restored.title).toBe('peer edit after redaction');
+    expect(restored.facts).toEqual([`password=${secret}`]);
+    expect((await runSync(syncA, remote(), { deviceId: syncA.deviceId(), ...both })).pushed).toBe(0);
+
+    const { readdir, readFile } = await import('node:fs/promises');
+    const files = (await readdir(remoteDir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile());
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      expect(await readFile(path.join(file.parentPath, file.name), 'utf8')).not.toContain(secret);
+    }
+
+    storeA.close();
+    storeB.close();
   });
 });

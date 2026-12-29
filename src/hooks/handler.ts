@@ -14,10 +14,16 @@ import { createHash } from 'node:crypto';
 import type { ObservationType } from '../types.js';
 import {
   assessHookAdmission,
+  isExplicitSetting,
   type HookAdmissionDecision,
   type HookCaptureCategory,
 } from './admission.js';
 import { normalizeHookInput } from './normalizer.js';
+import { declinesMemory } from './prompt-privacy.js';
+import { createRepairTrace } from './repair-trace.js';
+import { capturePersonalPrompt, recallForPrompt } from './prompt-recall.js';
+import { containsCredential } from '../memory/secret-filter.js';
+import { PROMPT_RECALL_EVENTS } from '../integrations/registry.js';
 import { detectBestPattern, patternToObservationType } from './pattern-detector.js';
 import { isSignificantKnowledge, isRetrievedResult, isTrivialCommand } from './significance-filter.js';
 import type { AgentName, HookEvent, HookOutput, NormalizedHookInput } from './types.js';
@@ -28,7 +34,7 @@ import {
 } from './lifecycle.js';
 import { consumePreReadHookStdin } from './ipc-protocol.js';
 
-type HookInjectionMode = 'full' | 'minimal' | 'silent';
+type HookInjectionMode = 'full' | 'minimal' | 'silent' | 'auto';
 type HookContextTarget = 'hook-session-start' | 'hook-user-prompt';
 
 // ─── Constants ───
@@ -99,7 +105,7 @@ function classifyTool(input: NormalizedHookInput): ToolCategory {
   // Tool name-based classification (Claude Code sends PostToolUse for everything)
   const name = (input.toolName ?? '').toLowerCase();
 
-  if (name.startsWith('memorix_')) return 'memorix_internal';
+  if (/^(?:mcp__[^_]+__|memorix[.:/])?memorix_/.test(name)) return 'memorix_internal';
 
   if (/^(write|edit|multi_?edit|multiedittool|create|patch|insert|notebook_?edit)$/i.test(name)) {
     return 'file_modify';
@@ -309,7 +315,9 @@ function buildObservation(
 async function getHookInjectionMode(input: NormalizedHookInput): Promise<HookInjectionMode> {
   try {
     const { getBehaviorConfig } = await import('../config/behavior.js');
-    return getBehaviorConfig({ projectRoot: input.cwd || undefined }).sessionInject;
+    const { detectProject } = await import('../project/detector.js');
+    const root = input.cwd ? detectProject(input.cwd)?.rootPath ?? input.cwd : undefined;
+    return getBehaviorConfig({ projectRoot: root }).sessionInject;
   } catch {
     return 'minimal';
   }
@@ -425,12 +433,21 @@ async function consumeCompactContinuation(
  * UserPromptSubmit output accepts additionalContext, so explicit continuation
  * requests are delivered there instead of relying on a rules-file suggestion.
  */
-async function buildClaudeContinuationPromptContext(input: NormalizedHookInput): Promise<string | undefined> {
-  if (input.agent !== 'claude' || input.event !== 'user_prompt' || !input.userPrompt?.trim()) {
+async function buildPromptContext(input: NormalizedHookInput, resolvedMode?: HookInjectionMode): Promise<string | undefined> {
+  if (input.event !== 'user_prompt' || !input.userPrompt?.trim() ||
+      !PROMPT_RECALL_EVENTS[input.agent]) {
     return undefined;
   }
 
-  if (await getHookInjectionMode(input) === 'silent') return undefined;
+  const mode = resolvedMode ?? await getHookInjectionMode(input);
+  if (mode === 'silent') return;
+  if (mode === 'auto') {
+    try {
+      const evidence = await recallForPrompt(input);
+      if (evidence) return evidence;
+    } catch { /* Optional recall must never block the host. */ }
+  }
+  if (input.agent !== 'claude') return;
 
   const compactContinuation = await consumeCompactContinuation(input, input.userPrompt);
   if (compactContinuation) {
@@ -444,7 +461,7 @@ async function buildClaudeContinuationPromptContext(input: NormalizedHookInput):
 
   const { isContinuationTask, resolveTaskLens } = await import('../codegraph/task-lens.js');
   const continuationRequested = isContinuationTask(input.userPrompt);
-  if (continuationRequested) {
+  if (continuationRequested && mode !== 'auto') {
     const context = await buildHookProjectContext(input, input.userPrompt, 'hook-user-prompt');
     if (context?.hasContinuation) {
       return [
@@ -461,11 +478,10 @@ async function buildClaudeContinuationPromptContext(input: NormalizedHookInput):
   // provide a small routing nudge instead of silently adding a broad brief to
   // every prompt. This keeps new feature work quiet while making handoffs and
   // onboarding naturally discover the one-call Autopilot path.
-  if (continuationRequested || resolveTaskLens(input.userPrompt).id === 'onboarding') {
+  if (mode !== 'auto' && (continuationRequested || resolveTaskLens(input.userPrompt).id === 'onboarding')) {
     return [
       'Memorix is available for this handoff or continuation.',
-      'Before broad file or Git exploration, call memorix_project_context with the user\'s actual task.',
-      'If it is not visible yet, use Claude Code tool search for memorix_project_context; use CLI only when MCP discovery is unavailable.',
+      'Before broad file or Git exploration, use memorix_project_context only if prior work is missing. Skip it if the supplied context is sufficient.',
     ].join(' ');
   }
 
@@ -505,6 +521,7 @@ async function handleSessionStart(input: NormalizedHookInput): Promise<{
     }
   }
 
+  if (injectMode === 'auto') return { observation: null, output: { continue: true } };
   let contextSummary = '';
   if (injectMode === 'full') {
     const context = await buildHookProjectContext(input, 'Continue the current task.', 'hook-session-start');
@@ -534,16 +551,65 @@ async function handleSessionStart(input: NormalizedHookInput): Promise<{
  * Pipeline: Classify → Policy check → Store → Respond
  * Pattern detection is used for classification only, not storage gating.
  */
+export function createTurnCapture() {
+  const trace = createRepairTrace();
+  return async (input: NormalizedHookInput) => {
+    const recovery = trace(input);
+    if (!recovery) return handleHookEvent(input);
+    const { suite, edit, failed, passed } = recovery;
+    const draft = buildObservation({ ...input, command: undefined, filePath: edit },
+      suite + ' had ' + failed + ' failing tests. After editing ' + edit + ', the same command reported ' +
+      passed + ' passed. Causality unverified.', 'file_modify', {
+        action: 'store', admissionState: 'candidate', valueCategory: 'contextual',
+        admissionReason: 'Paired test recovery awaits independent verification',
+      });
+    return { observation: { ...draft, title: 'Test recovery after editing ' + edit }, output: { continue: true } };
+  };
+}
+
 async function handleHookEventCore(input: NormalizedHookInput): Promise<{
   observation: ReturnType<typeof buildObservation> | null;
   output: HookOutput;
 }> {
   const defaultOutput: HookOutput = { continue: true };
-  const continuationMessage = await buildClaudeContinuationPromptContext(input);
+  const piPrompt = input.event === 'user_prompt' && (input.agent === 'pi' || input.agent === 'omp');
+  if (piPrompt) defaultOutput.memoryAllowed = false;
+  if (input.event === 'user_prompt' && (typeof input.userPrompt !== 'string' ||
+      declinesMemory(input.userPrompt) || containsCredential(input.userPrompt))) {
+    return { observation: null, output: defaultOutput };
+  }
+  if (piPrompt) defaultOutput.memoryAllowed = true;
+  // Do not read or save a prompt against an arbitrary first folder in a multi-root window.
+  if (input.agent === 'cursor' && input.event === 'user_prompt' && !input.raw?.cwd &&
+      Array.isArray(input.raw?.workspace_roots) && input.raw.workspace_roots.length > 1) {
+    return { observation: null, output: defaultOutput };
+  }
+  const promptMode = input.event === 'user_prompt' && (input.agent === 'claude' || input.agent === 'codex' || input.agent === 'cursor')
+    ? await getHookInjectionMode(input) : undefined;
+  if (promptMode === 'auto') {
+    try {
+      if (await capturePersonalPrompt(input)) return { observation: null, output: defaultOutput };
+    } catch { return { observation: null, output: defaultOutput }; }
+  }
+  // Cursor's submit gate supports private capture above, but cannot deliver
+  // context. Never turn an unanswered notebook query into a shared observation.
+  if (input.agent === 'cursor' && input.event === 'user_prompt') {
+    return { observation: null, output: defaultOutput };
+  }
+  const continuationMessage = await buildPromptContext(input, promptMode);
   const output = continuationMessage
     ? { ...defaultOutput, systemMessage: continuationMessage }
     : defaultOutput;
 
+  // A lookup that just retrieved evidence is not a new project decision.
+  if (continuationMessage && input.event === 'user_prompt' &&
+      (continuationMessage.startsWith('Private history') ||
+       /^(?:what|which|where|when|how many|remind me|还记得|请问)|[?？]\s*$/iu.test(input.userPrompt!.trim()))) {
+    return { observation: null, output };
+  }
+  // BeforeAgent was added for retrieval only. Never expand Gemini capture
+  // to include user prompts as a side effect of enabling this event.
+  if (input.agent === 'gemini-cli' && input.event === 'user_prompt') return { observation: null, output };
   // ─── Session lifecycle (special handling) ───
   if (input.event === 'session_start') {
     return handleSessionStart(input);
@@ -601,7 +667,7 @@ async function handleHookEventCore(input: NormalizedHookInput): Promise<{
   const minLen = (input.event === 'user_prompt' || input.event === 'post_response')
     ? MIN_PROMPT_LENGTH
     : policy.minLength;
-  if (content.length < minLen) {
+  if (content.length < minLen && !(input.event === 'user_prompt' && isExplicitSetting(content))) {
     return { observation: null, output };
   }
 
@@ -724,6 +790,9 @@ export function formatHookOutput(
   rawEventName: string,
   output: HookOutput,
 ): Record<string, unknown> {
+  if (agent === 'cursor' && rawEventName === 'beforeSubmitPrompt') {
+    return { continue: output.continue };
+  }
   if (agent === 'codex') {
     const codexOutput: Record<string, unknown> = { continue: output.continue };
     if (output.stopReason) codexOutput.stopReason = output.stopReason;
@@ -731,9 +800,9 @@ export function formatHookOutput(
     // Codex adds SessionStart additionalContext directly to developer context.
     // Capture-only events deliberately stay quiet so automatic memory never
     // becomes a stream of status messages in the agent's working context.
-    if (rawEventName === 'SessionStart' && output.systemMessage) {
+    if ((rawEventName === 'SessionStart' || rawEventName === 'UserPromptSubmit') && output.systemMessage) {
       codexOutput.hookSpecificOutput = {
-        hookEventName: 'SessionStart',
+        hookEventName: rawEventName,
         additionalContext: output.systemMessage,
       };
     }
@@ -741,6 +810,12 @@ export function formatHookOutput(
     return codexOutput;
   }
 
+  if (agent === 'gemini-cli' && rawEventName === 'BeforeAgent') {
+    return output.systemMessage ? { hookSpecificOutput: { additionalContext: output.systemMessage } } : {};
+  }
+  if (PROMPT_RECALL_EVENTS[agent] === 'UserPromptSubmit' && rawEventName === 'UserPromptSubmit' && output.systemMessage) {
+    return { continue: output.continue, hookSpecificOutput: { hookEventName: rawEventName, additionalContext: output.systemMessage } };
+  }
   if (agent === 'codebuddy' && rawEventName === 'SessionStart') {
     return {
       continue: output.continue,

@@ -1,5 +1,7 @@
 import type { AgentName } from '../hooks/types.js';
 
+export const userOnlyTargets = new Set<AgentName>(['windsurf', 'trae', 'cline', 'hermes', 'dsh', 'grok', 'openclaw']);
+
 export type IntegrationEntry =
   | 'official-plugin'
   | 'official-extension'
@@ -14,6 +16,16 @@ export type IntegrationStatus = 'ready' | 'planned';
 export type IntegrationTransport = 'stdio' | 'http';
 export type IntegrationScope = 'project' | 'global';
 export type IntegrationLifecycleAction = 'install' | 'repair' | 'doctor' | 'uninstall';
+
+/** Only hosts with a documented response field for model-visible prompt context. */
+type PromptRecallEvent = 'BeforeAgent' | 'UserPromptSubmit';
+export const PROMPT_RECALL_EVENTS: Partial<Record<AgentName | 'any-mcp', PromptRecallEvent>> = {
+  claude: 'UserPromptSubmit',
+  codex: 'UserPromptSubmit',
+  codebuddy: 'UserPromptSubmit',
+  qwen: 'UserPromptSubmit',
+  'gemini-cli': 'BeforeAgent',
+};
 
 export interface IntegrationCapabilityManifest {
   schemaVersion: '1';
@@ -34,6 +46,7 @@ export interface IntegrationCapabilityManifest {
   hooks: {
     supported: boolean;
     events: string[];
+    promptRecall?: PromptRecallEvent;
   };
   scopes: IntegrationScope[];
   lifecycle: Record<IntegrationLifecycleAction, boolean>;
@@ -90,7 +103,8 @@ const integrationEntries: Array<Omit<MemorixIntegration, 'capabilities'>> = [
     name: 'Codex',
     entry: 'official-plugin',
     status: 'ready',
-    install: 'memorix setup --agent codex',
+    install: 'memorix setup --agent codex --global',
+    note: 'For one trusted project, use memorix setup --agent codex --mcp-only instead of the user plugin.',
     surfaces: ['MCP', 'skills', 'hooks', 'Personal marketplace'],
   },
   {
@@ -116,7 +130,7 @@ const integrationEntries: Array<Omit<MemorixIntegration, 'capabilities'>> = [
     entry: 'official-config',
     status: 'ready',
     install: 'memorix setup --agent grok --global',
-    surfaces: ['hooks', 'AGENTS.md'],
+    surfaces: ['hooks', 'AGENTS.md', 'skills'],
     note: 'Writes ~/.grok/hooks/memorix.json and leaves Grok MCP host-owned by default. Pass --mcp http to write [mcp_servers.memorix] in Grok config.toml.',
   },
   {
@@ -125,7 +139,7 @@ const integrationEntries: Array<Omit<MemorixIntegration, 'capabilities'>> = [
     entry: 'official-config',
     status: 'ready',
     install: 'memorix setup --agent qwen',
-    surfaces: ['MCP', 'hooks', 'QWEN.md guidance'],
+    surfaces: ['MCP', 'hooks', 'skills', 'QWEN.md guidance'],
     note: 'Merges MCP servers and hooks into .qwen/settings.json at the chosen scope.',
   },
   {
@@ -134,8 +148,8 @@ const integrationEntries: Array<Omit<MemorixIntegration, 'capabilities'>> = [
     entry: 'official-config',
     status: 'ready',
     install: 'memorix setup --agent cline --global',
-    surfaces: ['MCP'],
-    note: 'CLI user configuration only. The VS Code extension manages a separate file.',
+    surfaces: ['MCP', 'skills'],
+    note: 'CLI user configuration and ~/.cline/skills. The VS Code extension manages a separate file.',
   },
   {
     agent: 'devin',
@@ -143,8 +157,8 @@ const integrationEntries: Array<Omit<MemorixIntegration, 'capabilities'>> = [
     entry: 'official-config',
     status: 'ready',
     install: 'memorix setup --agent devin',
-    surfaces: ['MCP'],
-    note: 'Devin Local project or user MCP configuration. No changes to permissions or hooks.',
+    surfaces: ['MCP', 'skills'],
+    note: 'Devin Local project or user MCP and Skills. Verify with devin mcp get memorix and devin skills list. No changes to permissions or hooks.'
   },
   {
     agent: 'cursor',
@@ -157,11 +171,11 @@ const integrationEntries: Array<Omit<MemorixIntegration, 'capabilities'>> = [
   {
     agent: 'gemini-cli',
     name: 'Gemini CLI',
-    entry: 'official-extension',
+    entry: 'official-config',
     status: 'ready',
-    install: 'memorix setup --agent gemini-cli',
+    install: 'memorix setup --agent gemini-cli --global',
     surfaces: ['MCP', 'GEMINI.md context', 'hooks', 'skills'],
-    note: 'Antigravity CLI has an official Gemini CLI migration path, but Gemini CLI remains an active standalone Google CLI target.',
+    note: 'Project setup keeps Skills readable inside a trusted workspace, including headless sessions with restricted file access.',
   },
   {
     agent: 'opencode',
@@ -176,7 +190,7 @@ const integrationEntries: Array<Omit<MemorixIntegration, 'capabilities'>> = [
     name: 'OpenClaw',
     entry: 'official-bundle',
     status: 'ready',
-    install: 'memorix setup --agent openclaw',
+    install: 'memorix setup --agent openclaw --global',
     surfaces: ['MCP', 'skills', 'OpenClaw hook pack', 'compatible bundle'],
     note: 'OpenClaw support installs a compatible bundle with .mcp.json, skills, and OpenClaw-style HOOK.md/handler.ts hooks.',
   },
@@ -185,7 +199,7 @@ const integrationEntries: Array<Omit<MemorixIntegration, 'capabilities'>> = [
     name: 'Hermes Agent',
     entry: 'official-plugin',
     status: 'ready',
-    install: 'memorix setup --agent hermes',
+    install: 'memorix setup --agent hermes --global',
     surfaces: ['MCP', 'plugin', 'hooks', 'slash command', 'CLI command', 'skills'],
     note: 'Hermes support installs plugins/memorix under Hermes home, enables it in config.yaml, and keeps MCP in the official mcp_servers YAML format.',
   },
@@ -203,7 +217,7 @@ const integrationEntries: Array<Omit<MemorixIntegration, 'capabilities'>> = [
     name: 'Windsurf',
     entry: 'official-config',
     status: 'ready',
-    install: 'memorix setup --agent windsurf',
+    install: 'memorix setup --agent windsurf --global',
     surfaces: ['MCP', 'rules', 'hooks'],
   },
   {
@@ -212,7 +226,7 @@ const integrationEntries: Array<Omit<MemorixIntegration, 'capabilities'>> = [
     entry: 'official-config',
     status: 'ready',
     install: 'memorix setup --agent kiro',
-    surfaces: ['MCP', 'steering', 'hooks'],
+    surfaces: ['MCP', 'steering', 'hooks', 'skills'],
   },
   {
     agent: 'antigravity',
@@ -228,15 +242,15 @@ const integrationEntries: Array<Omit<MemorixIntegration, 'capabilities'>> = [
     name: 'Trae',
     entry: 'official-config',
     status: 'ready',
-    install: 'memorix setup --agent trae',
-    surfaces: ['MCP', 'rules'],
+    install: 'memorix setup --agent trae --global',
+    surfaces: ['MCP', 'rules', 'skills'],
   },
   {
     agent: 'dsh',
     name: 'DeepSeek Harness',
     entry: 'official-config',
     status: 'ready',
-    install: 'memorix setup --agent dsh',
+    install: 'memorix setup --agent dsh --global',
     surfaces: ['MCP', 'AGENTS.md', 'skills'],
     note: 'DeepSeek Harness support writes a @deepseek-ai/dsh-mcp-client row into $DSH_HOME/cordis.patch.yml (default ~/.dsh/cordis.patch.yml), guidance into the harness AGENTS.md, and skills under $DSH_HOME/skills.',
   },
@@ -246,8 +260,8 @@ const integrationEntries: Array<Omit<MemorixIntegration, 'capabilities'>> = [
     entry: 'official-config',
     status: 'ready',
     install: 'memorix setup --agent workbuddy',
-    surfaces: ['MCP', 'AGENTS.md'],
-    note: 'WorkBuddy support writes a memorix MCP server row into ~/.workbuddy/mcp.json (or <project>/.workbuddy/mcp.json for project installs) and project-only guidance into AGENTS.md.',
+    surfaces: ['MCP', 'AGENTS.md', 'project skills'],
+    note: 'Project setup adds .workbuddy/skills and AGENTS.md alongside .workbuddy/mcp.json. Desktop strict mode can skip MCP files. Global setup is MCP-only.',
   },
   {
     agent: 'memcode',
@@ -334,8 +348,11 @@ function capabilityManifest(entry: Omit<MemorixIntegration, 'capabilities'>): In
       ...(defaultTransport === 'stdio' ? { command: 'memorix serve' } : {}),
     },
     artifacts: { packageFiles, hookFiles, ruleFiles, skillFiles, guidanceFiles },
-    hooks: { supported: hasHooks, events: hasHooks ? [...DEFAULT_HOOK_EVENTS] : [] },
-    scopes: ['project', 'global'],
+    hooks: {
+      supported: hasHooks, events: hasHooks ? [...DEFAULT_HOOK_EVENTS] : [],
+      ...(PROMPT_RECALL_EVENTS[entry.agent] ? { promptRecall: PROMPT_RECALL_EVENTS[entry.agent] } : {}),
+    },
+    scopes: entry.agent !== 'any-mcp' && userOnlyTargets.has(entry.agent) ? ['global'] : ['project', 'global'],
     lifecycle: {
       install: true,
       repair: entry.setup !== false,

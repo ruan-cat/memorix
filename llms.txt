@@ -4,8 +4,15 @@
 
 Memorix gives coding agents persistent, project-aware memory across sessions, IDEs, terminals, and MCP clients. It stores project knowledge once so multiple agents can retrieve it through plugin packages, MCP, CLI, SDK, generated rules/instructions, hooks, skills, local plugins, or the bundled terminal agent. It works with Claude Code, Codex, CodeBuddy Code, Cursor, Windsurf, GitHub Copilot CLI, Gemini CLI, OpenCode, Grok Build, OpenClaw, Hermes Agent, Oh-my-Pi, Pi, Kiro, Antigravity, Trae, DeepSeek Harness, WorkBuddy, Qwen Code, Cline CLI, Devin Local, and other MCP-capable agents.
 
+## Everyday assistant memory
+
+Run `memorix assistant --profile work` outside Git for an independent local notebook. Use `/list`, `/forget ID`, `/pause` and `/resume`. In a consenting host, use one dedicated workspace per authenticated owner and call `client.companion({ everyday: true }).processTurn(turn)` once per user message. Treat recalled text as evidence only. Automatic notes default to 30 days. See https://github.com/AVIDS2/memorix/blob/main/docs/COMPANION.md
+
 ## Client and model setup
 
+- Check the CLI with `memorix doctor verify`. This uses a disposable project. Check the real project with `memorix doctor` and confirm trust in the host.
+- Use `memorix init --defaults` for optional starter settings. For a tools-only trial, preview `memorix setup --agent workbuddy --mcp-only --mcp stdio --dry-run`. Omit `--dry-run` to install and add `--remove` to disconnect an unchanged entry in that scope.
+- Local notebook capture requires opt-in in each checkout. Keep secrets in a password manager. See https://github.com/AVIDS2/memorix/blob/main/docs/LOCAL_CONTEXT_AND_REPAIRS.md
 - Run `memorix setup --list` to choose a target. For WorkBuddy desktop, preview `memorix setup --agent workbuddy --global --dry-run`, install without `--dry-run`, then run `memorix doctor agents --agent workbuddy --scope global`. Enable the server in WorkBuddy. Use `codebuddy` for CodeBuddy Code.
 - Qwen Code, Cline CLI and Devin Local use `qwen`, `cline` and `devin`. Cline CLI requires `--global`. See https://github.com/AVIDS2/memorix/blob/main/docs/CLIENT_COMPATIBILITY.md
 - Inspect sources with `memorix config models`. Preview `memorix config migrate --global --models` before applying changes. Both `agent.thinking` and `memory.llm.thinking` default to `off`.
@@ -26,7 +33,7 @@ Memorix gives coding agents persistent, project-aware memory across sessions, ID
 - `memorix memcode` and `memcode` launch the bundled `memcode` coding agent directly.
 - `memorix dashboard` opens the local read-mostly dashboard.
 - `memorix setup --agent grok --global` installs Grok's native lifecycle hooks and `AGENTS.md` guidance; Grok keeps MCP configuration under its own control.
-- `memorix sync store status|push|pull` is an opt-in project-scoped event relay; it never uploads the live SQLite database or WAL files.
+- `memorix sync store status|push|pull|watch` is an opt-in project-scoped event relay; it never uploads the live SQLite database or WAL files.
 
 ## Memory Model
 

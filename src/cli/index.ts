@@ -108,8 +108,8 @@ async function runAsk(question: string): Promise<void> {
 // ============================================================
 
 async function runMemoryShortcut(action: string, args: Record<string, unknown>): Promise<void> {
-  const { detectProject } = await import('../project/detector.js');
-  if (!detectProject(process.cwd())) {
+  const { getGitRoot } = await import('../project/detector.js');
+  if (!getGitRoot()) {
     console.log(NO_GIT_MSG);
     process.exitCode = 1;
     return;
@@ -223,6 +223,7 @@ const main = defineCommand({
     })),
     integrate: () => import('./commands/integrate.js').then(m => m.default),
     memory: () => import('./commands/memory.js').then(m => m.default),
+    assistant: () => import('./commands/assistant.js').then(m => m.default),
     context: () => import('./commands/context.js').then(m => m.default),
     resume: () => import('./commands/resume.js').then(m => m.default),
     explain: () => import('./commands/explain.js').then(m => m.default),
@@ -304,7 +305,7 @@ const main = defineCommand({
     const knownSubs = ['ask', 'search', 'remember', 'recent', 'help', 'workbench', 'memcode', 'config',
       'init', 'setup', 'integrate', 'memory', 'context', 'resume', 'explain', 'codegraph', 'checkpoint', 'knowledge', 'reasoning', 'retention', 'formation', 'audit', 'transfer', 'skills', 'identity',
       'session', 'team', 'task', 'message', 'lock', 'handoff', 'poll', 'evidence', 'feedback', 'continuity',
-      'receipt',
+      'receipt', 'assistant',
       'serve', 'serve-http', 'remote-maintain', 'status', 'sync',
       'hook', 'hooks', 'ingest', 'media', 'git-hook', 'git-hook-uninstall',
       'background', 'bg', 'bs', 'doctor', 'repair', 'dashboard', 'cleanup', 'purge', 'uninstall', 'orchestrate'];
@@ -352,6 +353,7 @@ const main = defineCommand({
       console.error('  background Start/stop/status background control plane');
       console.error('  session    Start/end/context for coding sessions');
       console.error('  memory     Search/store/detail/timeline/resolve observations');
+      console.error('  assistant  Personal notebook for everyday tasks, no Git required');
       console.error('  context    Show the Memory Autopilot brief for this project');
       console.error('  resume     Resume prior work with one bounded project brief');
       console.error('  explain    Explain where Memorix project context comes from');

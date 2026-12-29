@@ -25,7 +25,13 @@ import * as embeddingRuntime from '../embedding/provider.js';
 import { calculateProjectAffinity, extractProjectKeywords, type AffinityContext, type MemoryContent } from './project-affinity.js';
 import { detectQueryIntent, applyIntentBoost } from '../search/intent-detector.js';
 import { maybeExpandSearchQuery } from '../search/query-expansion.js';
-import { parseRerankTimeoutMs, shouldAttemptHttpRerank, shouldAttemptLlmRerank } from '../rerank/policy.js';
+import {
+  DEFAULT_RERANK_CANDIDATE_LIMIT,
+  MIN_RERANK_CANDIDATES,
+  parseRerankTimeoutMs,
+  shouldAttemptHttpRerank,
+  shouldAttemptLlmRerank,
+} from '../rerank/policy.js';
 import { withTimeout, withTimeoutSignal } from '../timeout.js';
 import { getObservationStore, getObservationStoreDataDir } from './obs-store.js';
 import { getResolvedConfig } from '../config/resolved-config.js';
@@ -82,10 +88,46 @@ const CJK_RUN = new RegExp(`${CJK_CHARACTER.source}+`, 'gu');
  * those expanded tokens grows superlinearly on large Orama indexes. */
 export function resolveSearchFuzzyTolerance(query: string, quality: 'fast' | 'balanced' | 'thorough'): number | undefined {
   if (quality === 'fast') return undefined;
+  // Numeric identifiers are exact lookup terms: fuzzy traversal can turn
+  // round27 into round20 (or one issue/version number into another).
+  if (/[\p{L}_-]*\d[\p{L}\p{N}_-]*/u.test(query)) return undefined;
   const characters = [...query];
   const cjkCount = characters.filter((char) => CJK_CHARACTER.test(char)).length;
   if (characters.length > 0 && cjkCount / characters.length > 0.3) return undefined;
   return query.length > 6 ? 2 : 1;
+}
+
+function numericIdentifierTerms(query: string): string[] {
+  // Delimit both sides of an identifier, including 比较site22缓存与site23配置.
+  const segmented = query.normalize('NFKC').toLowerCase().replace(CJK_RUN, ' ');
+  const tokens = segmented.match(/[\p{L}\p{N}_]+/gu) ?? [];
+  const identifiers = tokens.filter((token) => /\p{L}/u.test(token) && /\d/u.test(token));
+  for (let index = 0; index + 1 < tokens.length; index += 1) {
+    // Only known labels make a split identifier. "in 3 steps" and
+    // "worker 1.2.3" must not require literal tokens in3 and worker1.
+    if (/^(?:round|issue|pr|ticket|ts|http|v|rfc)$/u.test(tokens[index]) && /^\d+$/u.test(tokens[index + 1])) {
+      identifiers.push(`${tokens[index]}${tokens[index + 1]}`);
+    }
+  }
+  return [...new Set(identifiers)];
+}
+
+function documentMatchesNumericIdentifiers(doc: MemorixDocument, identifiers: string[]): boolean {
+  if (identifiers.length === 0) return true;
+  const text = [doc.topicKey, doc.title, doc.entityName, doc.narrative, doc.facts, doc.concepts, doc.filesModified, doc.attachments]
+    .filter(Boolean)
+    .join(' ')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(CJK_RUN, ' ');
+  const tokens = text.match(/[\p{L}\p{N}_]+/gu) ?? [];
+  const available = new Set(tokens);
+  for (let index = 0; index + 1 < tokens.length; index += 1) {
+    if (/^[\p{Script=Latin}_]+$/u.test(tokens[index]) && /^\d+$/u.test(tokens[index + 1])) {
+      available.add(`${tokens[index]}${tokens[index + 1]}`);
+    }
+  }
+  return identifiers.every((identifier) => available.has(identifier));
 }
 const lastSearchModeByProject = new Map<string, string>();
 export interface SearchDiagnostics extends RetrievalReceipt {
@@ -218,6 +260,15 @@ export function createSearchTokenizer() {
     normalizationCache: defaultTokenizer.normalizationCache,
     tokenize(raw: string, language?: string, prop?: string, withCache = true): string[] {
       const defaultTokens = defaultTokenizer.tokenize(raw, language, prop, withCache);
+      const topicKeyWords = prop === 'topicKey'
+        ? raw.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []
+        : [];
+      const topicKeyTokens = [...topicKeyWords];
+      for (let index = 0; index + 1 < topicKeyWords.length; index += 1) {
+        if (/^[\p{L}_]+$/u.test(topicKeyWords[index]) && /^\d+$/u.test(topicKeyWords[index + 1])) {
+          topicKeyTokens.push(`${topicKeyWords[index]}${topicKeyWords[index + 1]}`);
+        }
+      }
       const cjkTokens: string[] = [];
       const normalized = raw.normalize('NFKC').toLowerCase();
 
@@ -229,7 +280,7 @@ export function createSearchTokenizer() {
         }
       }
 
-      return [...new Set([...defaultTokens, ...cjkTokens])];
+      return [...new Set([...defaultTokens, ...topicKeyTokens, ...cjkTokens])];
     },
   };
 }
@@ -288,6 +339,7 @@ function observationToSearchDocument(observation: Observation): MemorixDocument 
     type: observation.type,
     title: observation.title,
     narrative: observation.narrative,
+    topicKey: observation.topicKey ?? '',
     facts: observation.facts.join(' '),
     filesModified: observation.filesModified.join(' '),
     concepts: observation.concepts.join(', '),
@@ -870,6 +922,7 @@ async function initializeDb(
     type: 'string' as const,
     title: 'string' as const,
     narrative: 'string' as const,
+    topicKey: 'string' as const,
     facts: 'string' as const,
     filesModified: 'string' as const,
     concepts: 'string' as const,
@@ -1194,6 +1247,7 @@ export async function hydrateIndex(
           type: obs.type || 'discovery',
           title: obs.title || '',
           narrative: obs.narrative || '',
+          topicKey: obs.topicKey ?? '',
           facts: Array.isArray(obs.facts) ? obs.facts.join(' ') : '',
           filesModified: Array.isArray(obs.filesModified) ? obs.filesModified.join(' ') : '',
           concepts: Array.isArray(obs.concepts) ? obs.concepts.join(' ') : '',
@@ -1291,8 +1345,9 @@ export function hasObservationVector(projectId: string, observationId: number): 
  */
 export async function insertObservation(doc: MemorixDocument): Promise<void> {
   const database = await getDb();
-  await insert(database, doc);
-  rememberObservationDoc(doc);
+  const indexedDoc = { ...doc, topicKey: doc.topicKey ?? '' };
+  await insert(database, indexedDoc);
+  rememberObservationDoc(indexedDoc);
 }
 
 /**
@@ -1439,7 +1494,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
     includeVectors: quality !== 'fast',
     ...(Object.keys(filters).length > 0 ? { where: filters } : {}),
     // Search specific fields (not tokens, accessCount, etc.)
-    properties: ['title', 'entityName', 'narrative', 'facts', 'concepts', 'filesModified', 'attachments'],
+    properties: ['title', 'entityName', 'narrative', 'facts', 'concepts', 'filesModified', 'attachments', 'topicKey'],
     // Field boosting: intent-aware or default
     boost: fieldBoost,
     // Fuzzy tolerance: allow 1-char typos for short queries, 2 for longer
@@ -1498,6 +1553,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
                 { intent: 'query', timeoutMs: EMBEDDING_TIMEOUT_MS, retry: false, signal, pinProvider: options.durableRead },
               )
               : provider.embed(expandedEmbeddingQuery!, {
+                preferCachedQuery: true,
                 timeoutMs: EMBEDDING_TIMEOUT_MS,
                 retry: false,
                 signal,
@@ -1696,7 +1752,8 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   let omittedByValidity = 0;
 
   // Build intermediate results with rawTime for temporal filtering
-  let intermediate = results.hits
+  const numericTerms = numericIdentifierTerms(originalQuery ?? '');
+  const readableHits = (hits: typeof results.hits) => hits
     // Always post-filter by projectIds. Vector/hybrid search can leak hits even when
     // the `where` clause is present, so this keeps project isolation deterministic.
     .filter((hit) => {
@@ -1729,6 +1786,29 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
       const doc = hit.document as unknown as MemorixDocument;
       return doc.type !== 'probe';
     })
+    // Numeric issue/version/round identifiers are exact constraints even when
+    // other query terms match a neighboring record.
+    .filter((hit) => {
+      if (!numericTerms.length) return true;
+      const doc = hit.document as unknown as MemorixDocument;
+      // An authorized exact comparison operand only contains its own identifier.
+      return exactKeys.has(makeEntryKey(doc.projectId, doc.observationId))
+        || documentMatchesNumericIdentifiers(doc, numericTerms);
+    });
+
+  let readable = readableHits(results.hits);
+  // A bounded Orama page can consist entirely of probes or private records.
+  // Retry a non-empty, fully filtered page through the scoped FTS reader,
+  // which widens the window without exposing or scoring rejected documents.
+  if (!readable.length && results.hits.length && !persistent && hasQuery && projectIds && !queryVector) {
+    const recovered = await searchPersistentLexically(options, projectIds, requestLimit);
+    if (recovered?.hits.length) {
+      results = recovered;
+      readable = readableHits(recovered.hits);
+      mark('sqliteFtsAfterFilteredPage');
+    }
+  }
+  let intermediate = readable
     .map((hit) => {
       const doc = hit.document as unknown as MemorixDocument;
       const obsType = doc.type as ObservationType;
@@ -1758,6 +1838,9 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
         _isCommandLog: isCommandLogEntry(doc.title),
       };
     });
+
+  // Only in-range matches can displace command logs or unqualified candidates.
+  intermediate = applyTemporalRangeFilter(intermediate, options.since, options.until);
 
   // ── Knowledge-Layer Boost (Phase 3a, step 3) ─────────────────
   // Explicit layer-aware ranking: promoted knowledge gets a mild boost
@@ -1889,15 +1972,16 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   // ── Session dedup (demote, never remove) ────────────────────────
   if (!exactKeys.size) intermediate = applySurfacedDemotion(intermediate, options.surfacedIds);
 
-  // Temporal filtering: since/until date range
-  intermediate = applyTemporalRangeFilter(intermediate, options.since, options.until);
-
   // 近邻只补向量序。词法和 hybrid 自己的候选已经在窗口里，再搜一次会把
   // probe、个人可见性和会话去重的基线改掉。补进来的词法行仍走同一套可见性过滤。
   const lexicalSupplements: MemorixDocument[] = [];
   if (hasQuery && originalQuery && projectIds && lanceOrderUsed) {
     const overlapTokens = queryOverlapTokens(originalQuery);
     const lexical = await searchPersistentLexically(options, projectIds, (options.limit ?? 20) * 3);
+    // FTS scores and reciprocal vector ranks are on different scales. Continue
+    // the ranked list so a later tie-break sort cannot turn a supplement into #1.
+    // Exact titles have their own score anchoring and session demotion below.
+    const leadingScore = exactKeys.size ? undefined : intermediate[0]?.score;
     for (const hit of lexical?.hits ?? []) {
       const doc = hit.document as unknown as MemorixDocument;
       if (!projectIds.includes(doc.projectId)) continue;
@@ -1921,7 +2005,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
         icon: OBSERVATION_ICONS[doc.type as ObservationType] ?? '[UNKNOWN]',
         title: doc.title,
         tokens: doc.tokens,
-        score: hit.score ?? 0,
+        score: leadingScore === undefined ? hit.score ?? 0 : leadingScore / (1 + intermediate.length),
         projectId: doc.projectId,
         source: (doc.source || 'agent') as 'agent' | 'git' | 'manual',
         sourceDetail: (doc.sourceDetail || undefined) as 'explicit' | 'hook' | 'git-ingest' | undefined,
@@ -1936,7 +2020,11 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
     }
     // A qualified supplement can displace an unqualified literal fallback.
     if (exactKeys.size) intermediate = applyAdmissionPreference(intermediate);
-    intermediate = promoteOverlappingNeighbors(intermediate, options.limit ?? 20, overlapTokens);
+    const supplementKeys = new Set(lexicalSupplements.map(doc => makeEntryKey(doc.projectId, doc.observationId)));
+    intermediate = promoteOverlappingNeighbors(intermediate, options.limit ?? 20, overlapTokens, exactKeys.size ? undefined : {
+      query: originalQuery,
+      isSupplement: entry => supplementKeys.has(makeEntryKey(entry.projectId, entry.id)),
+    });
     if (!exactKeys.size) {
       intermediate = promoteComplementaryNeighbors(intermediate, Math.min(options.limit ?? 20, 3), originalQuery);
     }
@@ -1955,9 +2043,11 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
     intermediate = applySurfacedDemotion(intermediate, options.surfacedIds);
   }
 
-  // Project over-fetching and canonical title additions can exceed the request limit.
-  if (projectIds || exactKeys.size) {
-    intermediate = intermediate.slice(0, options.limit ?? 20);
+  // Keep the filtered tail separate from local tie-breaking and fallback order.
+  const filteredCandidates = intermediate;
+  // Session demotion can over-fetch even when no project or exact title is selected.
+  if (intermediate.length > retrievalPlan.limit) {
+    intermediate = intermediate.slice(0, retrievalPlan.limit);
   }
 
   // ── Provenance Tiebreaker (standard tier only) ──────────────────
@@ -2065,8 +2155,16 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
       const doc = hit.document as unknown as MemorixDocument;
       narrativeMap.set(makeEntryKey(doc.projectId, doc.observationId), doc.narrative);
     }
-    const RERANK_TOP_K = 5;
-    const toRerank = intermediate.slice(0, RERANK_TOP_K);
+    const { isNeuralRerankEnabled, neuralRerankCandidates } = await import('../rerank/index.js');
+    const httpConfigured = isNeuralRerankEnabled();
+    const candidateLimit = httpConfigured && httpGate && !options.automaticRecall
+      && (options.limit ?? 20) >= MIN_RERANK_CANDIDATES
+      ? getResolvedConfig().rerank.candidateLimit
+      : DEFAULT_RERANK_CANDIDATE_LIMIT;
+    const toRerank = intermediate.slice(0, candidateLimit);
+    if (candidateLimit > DEFAULT_RERANK_CANDIDATE_LIMIT && intermediate.length < candidateLimit) {
+      toRerank.push(...filteredCandidates.slice(intermediate.length, candidateLimit));
+    }
     const candidates = toRerank.map((e, index) => ({
       id: `r${index + 1}`,
       title: e.title,
@@ -2076,9 +2174,6 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
     }));
     const RERANK_TIMEOUT_MS = parseRerankTimeoutMs(process.env.MEMORIX_RERANK_TIMEOUT_MS);
     const candidateMap = new Map(candidates.map((candidate, index) => [candidate.id, toRerank[index]]));
-    const { isNeuralRerankEnabled, neuralRerankCandidates } = await import('../rerank/index.js');
-    const httpConfigured = isNeuralRerankEnabled();
-
     if (httpConfigured && httpGate) {
       try {
         const neural = await withTimeout(
@@ -2091,7 +2186,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
             .map((row) => candidateMap.get(row.id))
             .filter((entry): entry is NonNullable<typeof entry> => entry != null);
           if (rerankedTop.length > 0) {
-            intermediate = [...rerankedTop, ...intermediate.slice(RERANK_TOP_K)];
+            intermediate = [...rerankedTop.slice(0, intermediate.length), ...intermediate.slice(candidateLimit)];
             setMode(requestMode + ' + neural rerank');
             mark('rerank(usedNeural=true)');
           }
@@ -2114,7 +2209,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
             .map((row) => candidateMap.get(row.id))
             .filter((entry): entry is NonNullable<typeof entry> => entry != null);
           if (rerankedTop.length > 0) {
-            intermediate = [...rerankedTop, ...intermediate.slice(RERANK_TOP_K)];
+            intermediate = [...rerankedTop, ...intermediate.slice(candidateLimit)];
           }
         }
       } catch {

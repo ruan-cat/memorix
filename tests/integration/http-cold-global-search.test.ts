@@ -21,13 +21,13 @@ const seed = `
       const { observation } = await client.store({
         entityName: 'trial', type: 'decision', source: 'manual', topicKey: 'release/' + name,
         visibility, createdByAgentId: 'fixture-owner',
-        title: 'Lumen57 release channel ' + name, narrative: 'Lumen57 channel is ' + name,
+        title: 'Lumen57 release channel ' + name, narrative: 'Lumen57 channel is ' + name + ' round270',
       });
       if (observation.visibility !== visibility) throw new Error('Incorrect fixture visibility');
       if (name === 'retired57') await client.resolve([observation.id]);
     }
     await client.store({
-      entityName: '青岚书屋', type: 'decision', source: 'manual', topicKey: 'books/auth',
+      entityName: '青岚书屋', type: 'decision', source: 'manual', topicKey: 'books/auth-round27',
       title: '青岚书屋 OAuth2认证流程', narrative: '统一身份认证和令牌刷新策略',
     });
   } finally {
@@ -138,6 +138,8 @@ it.each([
       const balanced = await call('memorix_search', { ...query, quality: 'balanced' });
       const chinese = await call('memorix_search', { ...query, query: '身份认证' });
       const mixed = await call('memorix_search', { ...query, query: 'OAuth2认证' });
+      const identifier = await call('memorix_search', { ...query, query: 'round27' });
+      const numberedCjk = await call('memorix_search', { ...query, query: '青岚书屋 round27' });
       const browse = await call('memorix_search', { ...query, query: '' });
       const missing = await call('memorix_search', { ...query, query: 'absentvortex97' });
       const prefix = await call('memorix_search', { ...query, query: 'Lumen' });
@@ -160,7 +162,7 @@ it.each([
         expect(result.isError).not.toBe(true);
         expect(result.structuredContent.results).toEqual([]);
       }
-      for (const [label, result] of Object.entries({ chinese, mixed, fragment, warmFragment })) {
+      for (const [label, result] of Object.entries({ chinese, mixed, fragment, warmFragment, identifier, numberedCjk })) {
         expect(result.isError, label).not.toBe(true);
         expect.soft(result.structuredContent.results, label).toMatchObject([
           { title: '青岚书屋 OAuth2认证流程' },

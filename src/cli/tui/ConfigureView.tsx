@@ -5,6 +5,7 @@
  * Supports: LLM, Embedding, Behavior, Show Config.
  */
 
+import { getProviderDefaults } from '../../config/provider-registry.js';
 import React, { useState, useEffect } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { COLORS, SEP, SYMBOLS, STATUS_DOTS } from './theme.js';
@@ -153,7 +154,7 @@ export function ConfigureView({ onBack }: ConfigureViewProps): React.ReactElemen
 
   // ── LLM provider options ──
   const LLM_PROVIDERS = [
-    { key: 'openai', label: 'OpenAI', hint: 'gpt-4o-mini' },
+    { key: 'openai', label: 'OpenAI', hint: getProviderDefaults('openai').model },
     { key: 'anthropic', label: 'Anthropic', hint: 'claude-3-haiku' },
     { key: 'openrouter', label: 'OpenRouter', hint: 'multi-provider' },
     { key: 'requesty', label: 'Requesty', hint: 'multi-provider' },
@@ -164,6 +165,7 @@ export function ConfigureView({ onBack }: ConfigureViewProps): React.ReactElemen
     { key: 'atlascloud', label: 'Atlas Cloud', hint: 'DeepSeek V3.2' },
     { key: 'atlara', label: 'Atlara', hint: 'local-first API' },
     { key: 'hopscotch', label: 'Hopscotch', hint: 'LLM router' },
+    { key: 'trustedrouter', label: 'TrustedRouter', hint: 'multi-provider' },
     { key: 'custom', label: 'Custom endpoint', hint: 'OpenAI-compatible' },
     { key: 'disable', label: 'Disable LLM', hint: 'free heuristic mode', color: COLORS.warning },
     { key: 'back', label: 'Back', hint: '', color: COLORS.muted },
@@ -181,6 +183,7 @@ export function ConfigureView({ onBack }: ConfigureViewProps): React.ReactElemen
   const SESSION_OPTIONS = [
     { key: 'full', label: 'Full' },
     { key: 'minimal', label: 'Minimal (default)' },
+    { key: 'auto', label: 'Auto (recall on relevant prompts with supported hooks)' },
     { key: 'silent', label: 'Silent' },
     { key: 'back', label: 'Back', color: COLORS.muted },
   ];
@@ -457,6 +460,7 @@ export function ConfigureView({ onBack }: ConfigureViewProps): React.ReactElemen
 }
 
 function getDefaultModel(provider: string): string {
+  if (provider === 'openai') return getProviderDefaults(provider).model;
   if (provider === 'anthropic') return 'claude-3-haiku-20240307';
   if (provider === 'openrouter') return 'openai/gpt-4o-mini';
   if (provider === 'requesty') return 'openai/gpt-4o-mini';
@@ -467,5 +471,6 @@ function getDefaultModel(provider: string): string {
   if (provider === 'atlascloud') return 'deepseek-ai/deepseek-v3.2';
   if (provider === 'atlara') return 'DeepSeek-V4.1-Flash';
   if (provider === 'hopscotch') return 'z-ai/glm-5.3';
+  if (provider === 'trustedrouter') return 'deepseek/deepseek-v4-flash';
   return 'gpt-4o-mini';
 }

@@ -63,6 +63,15 @@ describe('init-shared', () => {
 });
 
 describe('init TOML templates', () => {
+  it('uses the live direct OpenAI preset for new configurations', async () => {
+    const { buildInitTomlConfig } = await import('../../src/cli/commands/init.js');
+    const content = buildInitTomlConfig({
+      scope: 'project', llmProvider: 'openai', embeddingProvider: 'off',
+      gitAutoHook: false, sessionInject: 'minimal', date: '2026-12-27',
+    });
+    expect(content).toContain('model = "gpt-5.6-luna"');
+  });
+
   it('offers an Atlas memory preset without embedding credentials in project config', async () => {
     const { buildInitTomlConfig } = await import('../../src/cli/commands/init.js');
     const content = buildInitTomlConfig({
@@ -148,6 +157,17 @@ describe('init TOML templates', () => {
     });
     expect(content).toContain('provider = "hopscotch"');
     expect(content).toContain('model = "z-ai/glm-5.3"');
+    expect(content).not.toContain('api_key');
+  });
+
+  it('generates TrustedRouter project setup with a catalog model and no credentials', async () => {
+    const { buildInitTomlConfig } = await import('../../src/cli/commands/init.js');
+    const content = buildInitTomlConfig({
+      scope: 'project', llmProvider: 'trustedrouter', embeddingProvider: 'off',
+      gitAutoHook: false, sessionInject: 'minimal', date: '2026-12-17',
+    });
+    expect(content).toContain('provider = "trustedrouter"');
+    expect(content).toContain('model = "deepseek/deepseek-v4-flash"');
     expect(content).not.toContain('api_key');
   });
 

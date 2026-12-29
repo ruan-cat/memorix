@@ -5,6 +5,7 @@
  * Supports both machine-level defaults and project-level overrides.
  */
 
+import { getProviderDefaults } from '../../config/provider-registry.js';
 import { defineCommand } from 'citty';
 import * as p from '@clack/prompts';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -20,9 +21,9 @@ import {
 } from './init-shared.js';
 import { discoverLiteLLMModels, LITELLM_DEFAULT_BASE_URL, type LiteLLMModels } from '../../llm/litellm.js';
 
-type InitLlmProvider = 'none' | 'openai' | 'anthropic' | 'openrouter' | 'requesty' | 'apiroute' | 'cheaperinference' | 'runcrate' | 'morse' | 'atlascloud' | 'atlara' | 'hopscotch' | 'litellm' | 'custom';
+type InitLlmProvider = 'none' | 'openai' | 'anthropic' | 'openrouter' | 'requesty' | 'apiroute' | 'cheaperinference' | 'runcrate' | 'morse' | 'atlascloud' | 'atlara' | 'hopscotch' | 'trustedrouter' | 'litellm' | 'custom';
 type InitEmbeddingProvider = 'off' | 'api' | 'fastembed' | 'litellm';
-type InitInjectMode = 'minimal' | 'full' | 'silent';
+type InitInjectMode = 'minimal' | 'full' | 'silent' | 'auto';
 
 /** The LiteLLM proxy and the aliases picked from it. Never holds the key. */
 export interface InitLiteLLMSetup {
@@ -55,6 +56,10 @@ export default defineCommand({
     description: 'Initialize Memorix TOML configuration',
   },
   args: {
+    defaults: {
+      type: 'boolean',
+      description: 'Create a starter TOML without questions. Keep an existing file unchanged.',
+    },
     global: {
       type: 'boolean',
       description: 'Create global defaults under ~/.memorix',
@@ -69,8 +74,8 @@ export default defineCommand({
   run: async ({ args }) => {
     p.intro('Initialize Memorix Configuration');
 
-    let selectedScope: InitScope | undefined;
-    if (!args.global && !args.project) {
+    let selectedScope: InitScope | undefined = args.defaults ? 'global' : undefined;
+    if (!args.global && !args.project && !args.defaults) {
       const scope = await p.select({
         message: 'Where should Memorix start from?',
         options: [
@@ -98,6 +103,7 @@ export default defineCommand({
       scope = resolveInitScope(args, selectedScope);
     } catch (error) {
       p.log.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
       p.outro('Cancelled.');
       return;
     }
@@ -107,6 +113,21 @@ export default defineCommand({
     const targetPath = path.join(targetDir, isGlobal ? getInitConfigFilename() : getInitProjectConfigFilename());
 
     p.log.info(getInitScopeDescription(scope));
+
+    if (args.defaults) {
+      const content = buildInitTomlConfig({ scope, llmProvider: 'none', embeddingProvider: 'off',
+        gitAutoHook: false, sessionInject: 'minimal' });
+      mkdirSync(targetDir, { recursive: true });
+      try {
+        writeFileSync(targetPath, content, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
+        p.log.success('Created ' + targetPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        p.log.info('Kept existing ' + targetPath);
+      }
+      p.outro('Check effective settings with memorix config models. Test local memory with memorix doctor verify.');
+      return;
+    }
 
     if (existsSync(targetPath)) {
       const overwrite = await p.confirm({
@@ -123,7 +144,7 @@ export default defineCommand({
       message: 'LLM provider (for smart dedup and fact extraction):',
       options: [
         { value: 'none', label: 'None', hint: 'free heuristic mode' },
-        { value: 'openai', label: 'OpenAI', hint: 'gpt-4o-mini' },
+        { value: 'openai', label: 'OpenAI', hint: getProviderDefaults('openai').model },
         { value: 'anthropic', label: 'Anthropic', hint: 'claude-3-haiku' },
         { value: 'openrouter', label: 'OpenRouter', hint: 'multi-provider' },
         { value: 'requesty', label: 'Requesty', hint: 'multi-provider' },
@@ -134,6 +155,7 @@ export default defineCommand({
         { value: 'atlascloud', label: 'Atlas Cloud', hint: 'DeepSeek V3.2' },
         { value: 'atlara', label: 'Atlara', hint: 'local-first API' },
         { value: 'hopscotch', label: 'Hopscotch', hint: 'LLM router' },
+        { value: 'trustedrouter', label: 'TrustedRouter', hint: 'multi-provider' },
         { value: 'litellm', label: 'LiteLLM', hint: 'your self-hosted proxy' },
         { value: 'custom', label: 'Custom', hint: 'OpenAI-compatible endpoint' },
       ],
@@ -189,9 +211,10 @@ export default defineCommand({
     }
 
     const sessionInject = await p.select({
-      message: 'Session start injection mode:',
+      message: 'Memory injection mode:',
       options: [
         { value: 'minimal', label: 'Minimal', hint: 'one-line hint (default)' },
+        { value: 'auto', label: 'Auto', hint: 'Relevant project evidence on supported prompt hooks' },
         { value: 'full', label: 'Full', hint: 'inject top memories' },
         { value: 'silent', label: 'Silent', hint: 'no automatic injection' },
       ],
@@ -274,7 +297,7 @@ export function buildInitTomlConfig(options: {
     lines.push('# enabled = false # disable memory model calls even when an API key is present');
     lines.push(`provider = "${options.llmProvider === 'custom' ? 'openai' : options.llmProvider}"`);
     if (options.llmProvider === 'openai') {
-      lines.push('model = "gpt-4o-mini"');
+      lines.push(`model = "${getProviderDefaults('openai').model}"`);
     } else if (options.llmProvider === 'anthropic') {
       lines.push('model = "claude-3-haiku-20240307"');
     } else if (options.llmProvider === 'openrouter') {
@@ -295,6 +318,8 @@ export function buildInitTomlConfig(options: {
       lines.push('model = "DeepSeek-V4.1-Flash"');
     } else if (options.llmProvider === 'hopscotch') {
       lines.push('model = "z-ai/glm-5.3"');
+    } else if (options.llmProvider === 'trustedrouter') {
+      lines.push('model = "deepseek/deepseek-v4-flash"');
     } else if (options.llmProvider === 'litellm') {
       lines.push('# A model alias from your proxy\'s config. The key comes from LITELLM_API_KEY and is optional.');
       lines.push(options.liteLLM?.chatModel

@@ -1,8 +1,9 @@
+import { parseRerankCandidateLimit } from '../rerank/policy.js';
 import type { ThinkingLevel } from './toml-loader.js';
 import { getMediaConfig } from './media-config.js';
 import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
-import { detectProject } from '../project/detector.js';
+import { getGitRoot } from '../project/detector.js';
 import {
   getGlobalConfigTomlPath,
   getGlobalYamlPath,
@@ -33,7 +34,7 @@ export interface ResolvedMemorixConfig {
     apiKey?: string;
   };
   memory: {
-    inject?: 'full' | 'minimal' | 'silent';
+    inject?: 'full' | 'minimal' | 'silent' | 'auto';
     formation?: 'active' | 'shadow' | 'fallback';
     formationTimeoutMs: number;
     oramaHydrationThreshold?: number;
@@ -62,6 +63,7 @@ export interface ResolvedMemorixConfig {
   };
   rerank: {
     provider: 'off' | 'http';
+    candidateLimit: number;
     model?: string;
     baseUrl?: string;
     apiKey?: string;
@@ -101,7 +103,7 @@ export interface ResolvedMemorixConfig {
 
 export function getResolvedConfig(options: ResolvedLaneOptions = {}): ResolvedMemorixConfig {
   const homeDir = options.homeDir ?? homedir();
-  const projectRoot = options.projectRoot === undefined ? detectProject()?.rootPath ?? null : options.projectRoot;
+  const projectRoot = options.projectRoot === undefined ? getGitRoot() : options.projectRoot;
 
   // Make .env a first-class config source so every consumer of this resolved
   // config (embedding API key, LLM base URL, etc.) sees values from
@@ -283,8 +285,7 @@ export function getResolvedConfig(options: ResolvedLaneOptions = {}): ResolvedMe
 }
 
 export function getResolvedConfigForCwd(cwd = process.cwd()): ResolvedMemorixConfig {
-  const project = detectProject(cwd);
-  return getResolvedConfig({ projectRoot: project?.rootPath ?? null });
+  return getResolvedConfig({ projectRoot: getGitRoot(cwd) });
 }
 
 export function getResolvedAgentLane(options: ResolvedLaneOptions = {}): ResolvedMemorixConfig['agent'] {
@@ -364,6 +365,7 @@ function getEnvSourceNames(): string[] {
     'MEMORIX_RETRIEVAL_CJK',
     'MEMORIX_RETRIEVAL_ASCII',
     'MEMORIX_RERANK_PROVIDER',
+    'MEMORIX_RERANK_CANDIDATE_LIMIT',
     'MEMORIX_RERANK_MODEL',
     'MEMORIX_RERANK_BASE_URL',
     'MEMORIX_RERANK_API_KEY',
@@ -389,6 +391,7 @@ function getEnvSourceNames(): string[] {
     'ATLASCLOUD_API_KEY',
     'ATLARA_API_KEY',
     'HOPSCOTCH_API_KEY',
+    'TRUSTEDROUTER_API_KEY',
   ].filter((name) => process.env[name]);
 }
 
@@ -464,7 +467,8 @@ function resolveRerankLane(args: {
   const canSendRequest = provider === 'http' && Boolean(baseUrl)
     && (Boolean(apiKey) || !args.memoryLlmApiKey || sameEndpoint);
 
-  return { provider, model, baseUrl, apiKey, canSendRequest };
+  const candidateLimit = parseRerankCandidateLimit(process.env.MEMORIX_RERANK_CANDIDATE_LIMIT);
+  return { provider, model, baseUrl, apiKey, canSendRequest, candidateLimit };
 }
 
 /**
