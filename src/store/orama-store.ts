@@ -36,6 +36,7 @@ import { withTimeout, withTimeoutSignal } from '../timeout.js';
 import { getObservationStore } from './obs-store.js';
 import { getResolvedConfig } from '../config/resolved-config.js';
 import { isCjkHeavyQuery } from '../config/retrieval-strategy.js';
+import { requiredNumericIdentifiers } from '../search/required-numeric-identifiers.js';
 import { comparisonOperands, labelMatchReasons, promoteComplementaryNeighbors, promoteOverlappingNeighbors, queryOverlapTokens } from '../search/match-reasons.js';
 import { createSemanticDerivedView } from '../search/semantic-view.js';
 import {
@@ -106,7 +107,7 @@ function numericIdentifierTerms(query: string): string[] {
       identifiers.push(`${tokens[index]}${tokens[index + 1]}`);
     }
   }
-  return [...new Set(identifiers)];
+  return requiredNumericIdentifiers(query, [...new Set(identifiers)]);
 }
 
 function documentMatchesNumericIdentifiers(doc: MemorixDocument, identifiers: string[]): boolean {

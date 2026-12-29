@@ -40,6 +40,23 @@ describe('SQLite persistent lexical index', () => {
     closeAllDatabases();
   });
 
+  it('keeps the positive identifier exact in Chinese corrections', async () => {
+    await store.insert(observation({ id: 1, title: 'site22 图片上传限制' }));
+    await store.insert(observation({ id: 2, title: 'site31 图片上传限制' }));
+    await store.insert(observation({ id: 3, title: 'site310 图片上传限制' }));
+    const find = async (query: string) => (await store.searchLexical({
+      query, projectId: 'project-alpha', limit: 5,
+    })).map(hit => hit.observation.id);
+
+    expect(await find('先别看 site22，我想知道 site31 的图片上传限制')).toEqual([2]);
+    expect(await find('先别看 site22，我想知道 site32 的图片上传限制')).toEqual([]);
+    expect(await find('site22 迁到 site31 后上传限制有何变化？')).toEqual([]);
+    const comparison = '先别看 site22，我想知道 site31 是否与前者相同';
+    expect(await find(comparison)).toEqual([]);
+    await store.insert(observation({ id: 4, title: 'site22 与 site31 的图片上传限制对照' }));
+    expect(await find(comparison)).toEqual([4]);
+  });
+
   it('keeps lexical results current across insert, update, and delete', async () => {
     await store.insert(observation());
     expect(store.hasLexicalIndex()).toBe(true);

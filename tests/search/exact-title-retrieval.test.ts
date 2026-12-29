@@ -163,6 +163,27 @@ describe('explicit exact observation title', () => {
     expect(result.entries.map(item => item.id).sort()).toEqual([1, 2]);
   });
 
+  it.each(['fast', 'balanced'] as const)(
+    'requires the requested identifier after an explicit Chinese correction (%s)',
+    async quality => {
+      await prepare([
+        row(1, { title: 'APP_17 登录策略' }),
+        row(2, { title: 'APP_23 登录策略' }),
+        row(3, { title: 'APP_230 登录策略' }),
+        row(4, { title: 'APP_23 登录策略草稿', visibility: 'personal', createdByAgentId: 'other' }),
+      ]);
+      const lookup = async (query: string) => {
+        const result = await compactSearch({ query, projectId, reader, limit: 5, quality, trackAccess: false }, 'cli');
+        return result.entries.map(entry => entry.id);
+      };
+      expect(await lookup('我问的不是 APP_17，是 APP_23 的登录策略')).toEqual([2]);
+      expect(await lookup('我问的不是 APP_17，是 APP_24 的登录策略')).toEqual([]);
+      expect(await lookup('APP_17 和 APP_23 的登录策略有什么差异？')).toEqual([]);
+      expect(await lookup('先别看 APP_17，我想知道 APP_23 和它相比怎样？')).toEqual([]);
+      expect(await lookup('我说的是 APP_17，它的登录策略呢？')).toEqual([1]);
+    },
+  );
+
   it('uses the second result slot for complementary Chinese evidence under a short budget', async () => {
     vi.stubEnv('MEMORIX_RETRIEVAL_CJK', 'vector');
     mocked.enabled = true;

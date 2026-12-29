@@ -1,4 +1,5 @@
 import type { Observation } from '../types.js';
+import { requiredNumericIdentifiers } from '../search/required-numeric-identifiers.js';
 import { isTransientSqliteError } from './sqlite-reliability.js';
 
 /** Rows returned by the derived FTS5 index before normal Observation parsing. */
@@ -713,7 +714,8 @@ function buildScopedObservationFilters(
 
 function extractNumericIdentifierTerms(query: string): string[] {
   const tokens = segmentTextForCjkFts(query.normalize('NFKC').toLowerCase()).match(/[\p{L}\p{N}_]+/gu) ?? [];
-  return [...new Set(tokens.filter((token) => /\p{L}/u.test(token) && /\d/u.test(token)))];
+  const identifiers = tokens.filter((token) => /\p{L}/u.test(token) && /\d/u.test(token));
+  return requiredNumericIdentifiers(query, [...new Set(identifiers)]);
 }
 
 function buildTopicKeyMatch(query: string): { match: string; terms: string[]; queryTermCount: number } | null {
