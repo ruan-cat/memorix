@@ -1,8 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import { requiredNumericIdentifiers } from '../../src/search/required-numeric-identifiers.js';
+import { requiredNumericIdentifiers, requestsNumericPair } from '../../src/search/required-numeric-identifiers.js';
 
 describe('numeric identifiers in Chinese corrections', () => {
   it.each([
+    ['先看看 CACHE_19，不过我改主意了，只查 CACHE_27', 'cache_27'],
+    ['本来要查 CACHE_19，算了，换成 CACHE_27', 'cache_27'],
+    ['先说 CACHE_19 再说 CACHE_27，先提到的那个多久失效？', 'cache_19'],
+    ['CACHE_19 在前，CACHE_27 在后，后面那个几秒过期？', 'cache_27'],
+    ['CACHE_27 与 CACHE_19，前面提到的那个缓存多久？', 'cache_27'],
+    ['我想问 CACHE_19，先不管它。CACHE_27 多少分钟过期？', 'cache_27'],
+    ['本来问 CACHE_19，还是查 CACHE_27 吧', 'cache_27'],
+    ['我查 CACHE_19，改查 CACHE_27，给我这个值就行', 'cache_27'],
+    ['先提 CACHE_27 再提 CACHE_19，第二个几秒过期？', 'cache_19'],
+    ['CACHE_27、CACHE_19 中前者的有效期几分钟？', 'cache_27'],
+    ['CACHE_19 与 CACHE_27，最后提的那个缓存多久？', 'cache_27'],
+    ['CACHE_27 跟 CACHE_19，后者的时间呢？', 'cache_19'],
+    ['先列 CACHE_27，再列 CACHE_19；我只想知道第一个的时间', 'cache_27'],
+    ['CACHE_19 和 CACHE_27 这俩，头一个的间隔是多少？', 'cache_19'],
+    ['先查 CACHE_27，算了，改查 CACHE_19 的更新时间。', 'cache_19'],
+    ['CACHE_19 何时过期，哦不，CACHE_27 的呢？', 'cache_27'],
+    ['先看 CACHE_19，改一下，CACHE_27 的过期日呢？', 'cache_27'],
+    ['我问 CACHE_27。不对，是 CACHE_19。', 'cache_19'],
+    ['不用 CACHE_19，告诉我 CACHE_27 的时间', 'cache_27'],
+    ['别报 CACHE_19，CACHE_27 还有几秒？', 'cache_27'],
     ['CACHE_19 与 CACHE_27，前者多久过期？', 'cache_19'],
     ['CACHE_27 和 CACHE_19，麻烦告诉我第二项的过期日期。', 'cache_19'],
     ['CACHE_27 和 CACHE_19，后者的有效期是多少？', 'cache_19'],
@@ -48,6 +68,35 @@ describe('numeric identifiers in Chinese corrections', () => {
   });
 
   it.each([
+    '问 CACHE_19，还是查 CACHE_27 吗？',
+    '问 CACHE_19，还是查 CACHE_27？',
+    'CACHE_19 如果换成 CACHE_27 会怎样？',
+    'CACHE_19 换成 CACHE_27 以后有效期是多少？',
+    'CACHE_19 和 CACHE_27，前面那个比后面那个长吗？',
+    '先查 CACHE_19，换成 CACHE_27 的原因是什么？',
+    '先问 CACHE_19，不能换成 CACHE_27',
+    '查 CACHE_19，没改主意，CACHE_27 也要查',
+    '查 CACHE_19 和 CACHE_27，前者不用查？',
+    '查 CACHE_19 和 CACHE_27，前者不用查才怪',
+    '查 CACHE_19，改查 CACHE_27 不用查',
+    '查 CACHE_19，改查 CACHE_27，哦不，又改回 CACHE_19',
+    '查 CACHE_19，改查 CACHE_27 吗？',
+    '查 CACHE_19，改查 CACHE_27 的话会怎样？',
+    '查 CACHE_19，改查 CACHE_27 的原因是什么？',
+    'CACHE_19 与 CACHE_27 的第一个版本多久过期？',
+    'CACHE_19、CACHE_27，前者的结果呢？后者也要看',
+    'CACHE_19 跟 CACHE_27 的配置，哪一个是前者？',
+    'CACHE_19 和 CACHE_27，为什么改查后者？',
+    '别改查 CACHE_19，CACHE_27 呢？',
+    '查 CACHE_19，为什么改查 CACHE_27？',
+    'CACHE_19 不对，CACHE_27 是否也不对？',
+    'CACHE_19，哦不，CACHE_27 和它都要',
+    '查询 CACHE_19，不能改查 CACHE_27',
+    '先提 CACHE_19 再提 CACHE_27，前者和后者哪个快？',
+    'CACHE_19 与 CACHE_27，最后提的那个和另一个差几秒？',
+    'CACHE_19 与 CACHE_27，前者的结果呢，后者也要',
+    'CACHE_19 和 CACHE_27，前者在另一个之前吗？',
+    '缓存 CACHE_19，哦不，CACHE_27 呢？两边都看。',
     'CACHE_19 和 CACHE_27，前者能不能替换另一个？',
     'CACHE_19 和 CACHE_27，先问前者的时间，后者我也需要',
     'CACHE_19 和 CACHE_27，前者和另一个哪个有效期长？',
@@ -161,6 +210,34 @@ describe('numeric identifiers in Chinese corrections', () => {
   ])('preserves all constraints for %s', query => {
     const ids = ['app_17', 'app_23'];
     expect(requiredNumericIdentifiers(query, ids)).toEqual(ids);
+  });
+
+  it.each([
+    ['CACHE_19 用多久？CACHE_27 多久？算一下。', true],
+    ['CACHE_19 多长时间，CACHE_27 呢？对比一下。', true],
+    ['CACHE_19 多长时间，CACHE_27 呢？不要对比。', false],
+    ['CACHE_19 有多久，稍等，CACHE_27 多久？帮我比一下', true],
+    ['CACHE_19 有多久，哦不，CACHE_27 的时间是多少？', false],
+    ['CACHE_19 有多久，改问 CACHE_27 的时间是多少？', false],
+    ['CACHE_19 比 CACHE_27 先说前一个吧，能留多久？', false],
+    ['CACHE_19 能用多久？还有 CACHE_27 的呢？', true],
+    ['别只查 CACHE_19，CACHE_27 的也要', true],
+    ['CACHE_19 和 CACHE_27 两边的时间都列出来', true],
+    ['别把 CACHE_19 和 CACHE_27 都列出来', false],
+    ['CACHE_19 比 CACHE_27 多几秒？', true],
+    ['CACHE_19 与 CACHE_27 各缓存多久？', true],
+    ['CACHE_19、CACHE_27，按顺序报出分钟数。', true],
+    ['两边 CACHE_19、CACHE_27 各等几秒？', true],
+    ['CACHE_19 和 CACHE_27 各自需要多久？', true],
+    ['不用讲原理，CACHE_19 和 CACHE_27 各要几秒？', true],
+    ['CACHE_19 和 CACHE_27 的各种配置要等多久？', false],
+    ['不用比较 CACHE_19 和 CACHE_27', false],
+    ['别分别查 CACHE_19 和 CACHE_27', false],
+    ['CACHE_19 和 CACHE_27 都不要查', false],
+    ['不需要按顺序查 CACHE_19 和 CACHE_27', false],
+    ['CACHE_19 和 CACHE_27，别看前者，后者多久过期？', false],
+  ] as const)('identifies a joint request in %s', (query, expected) => {
+    expect(requestsNumericPair(query, ['cache_19', 'cache_27'])).toBe(expected);
   });
 
   it('does not guess a missing subject or choose among multiple alternatives', () => {

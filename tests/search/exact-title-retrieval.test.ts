@@ -234,6 +234,11 @@ describe('explicit exact observation title', () => {
     expect(await lookup('只要 task38 和 task49 各自的间隔')).toHaveLength(2);
     expect(await lookup('只问 task38，task49 是多久不重要')).toEqual([]);
     expect(await lookup('task38 和 task49 的重试间隔，只查前者')).toMatchObject([{ id: 1 }]);
+    expect(await lookup('task49、task38 中前者要等几秒？')).toMatchObject([{ id: 2 }]);
+    expect(await lookup('先说 task38 再说 task49，后者的间隔呢？')).toMatchObject([{ id: 2 }]);
+    expect(await lookup('task49，哦不，task38 的间隔是多少？')).toMatchObject([{ id: 1 }]);
+    expect((await lookup('task38 与 task49 各等几秒？')).map(h => h.id).sort()).toEqual([1, 2]);
+    expect(await lookup('task38 和 task50 各等几秒？')).toEqual([]);
     expect(await lookup(query, { automaticRecall: true })).toEqual([]);
     expect(await lookup(query, { type: 'bugfix' })).toEqual([]);
     expect(await lookup(query, { since: '2025-01-01' })).toEqual([]);
