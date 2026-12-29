@@ -111,9 +111,16 @@ function describe(page: Page) {
     ...('memory' in page && page.memory.state !== page.receipt.state ? ['Current state: ' + page.memory.state] : [])].join(' ');
 }
 
-export async function runRemotePersonalCli(profile: RemoteProfile, raw: string[]) {
+export async function runRemotePersonalCli(
+  profile: RemoteProfile, raw: string[],
+  view?: (page: Extract<Page, { action: 'list' | 'show' }>) => void,
+) {
   const json = raw.includes('--json');
   const fail = (code: string, error: string, reason?: RemoteCliError['code']) => {
+    if (view) {
+      const kind = code === 'forbidden' || code === 'unsupported' || code === 'unavailable' ? code : 'invalid_response';
+      throw new RemoteCliError(kind, error);
+    }
     process.exitCode = 1;
     console.error(json ? JSON.stringify({ error, code, reason }) : 'Error (' + code + '): ' + error);
   };
@@ -129,6 +136,7 @@ export async function runRemotePersonalCli(profile: RemoteProfile, raw: string[]
   }
   const remote = local.project.gitRemote;
   if (!remote || !normalizeRemoteOrigin(remote)) return fail('invalid_project', 'A supported Git origin is required.');
+  if (view && parsed.action !== 'list' && parsed.action !== 'show') return fail('unsupported', 'Read-only view.');
   const writing = ['add', 'replace', 'qualify', 'approve', 'supersede', 'archive'].includes(String(parsed.action));
   const explicit = parsed.operationId !== undefined;
   if (writing && !profile.write) return fail('forbidden', 'Remote writes are disabled in this profile.');
@@ -156,6 +164,10 @@ export async function runRemotePersonalCli(profile: RemoteProfile, raw: string[]
   if (!caps.ok) return caps.code === 'unsupported' ? unsupported() : fail(caps.code, 'Personal access unavailable.');
   if (preflight.data.result.isError || caps.action !== 'capabilities') return fail('invalid_response', 'Invalid personal capabilities.');
   const output = (page: Page) => {
+    if (view) {
+      if (page.action !== 'list' && page.action !== 'show') return fail('invalid_response', 'Invalid personal view.');
+      return view(page);
+    }
     const result = { ...page, personal: { ...page.personal, write: !!profile.write && page.personal.write } };
     emitResult({ project: { ...local.project, id: page.projectId }, ...result }, describe(result), json);
   };

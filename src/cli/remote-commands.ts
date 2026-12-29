@@ -21,6 +21,10 @@ const unsupported = () => new RemoteCliError('unsupported', 'Remote read-only mo
 /** Use the native option definitions, but never enter their local storage handlers. */
 export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
   const [requested, ...raw] = argv;
+  if (requested === 'memory' && raw[0] === 'manage') {
+    const { runRemoteManage } = await import('./remote-manage.js');
+    return runRemoteManage(profile, raw.slice(1));
+  }
   if (requested === 'memory' && raw[0] === 'long-term') {
     const { runRemotePersonalCli } = await import('./remote-personal.js');
     return runRemotePersonalCli(profile, raw.slice(1));

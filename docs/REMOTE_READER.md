@@ -109,6 +109,22 @@ Remote observation reads cover eligible project records only. Omit the audience 
 
 To explicitly return to local mode, replace the JSON with `{ "enabled": false }`. A missing profile also retains the local default. A broken selected profile fails closed. Keep any server process under a separate home with no client profile. Choosing the profile does not copy or migrate memories.
 
+## Inspect remote memory in the terminal
+
+`memory manage` is a live read-only view of the selected remote project or of separately authorized personal long-term memory. Use the existing profile and native CLI. It opens no new ports, never starts the local dashboard and does not cache a management view. It requires a selected remote profile. The ordinary CLI and local dashboard remain available in local mode.
+
+```sh
+memorix --cwd ./my-project memory manage
+memorix --cwd ./my-project memory manage --limit 10 --json
+memorix --cwd ./my-project memory manage --id 42
+memorix --cwd ./my-project memory manage --scope personal --all --json
+memorix --cwd ./my-project memory manage --scope personal --id USER_MEMORY_UUID
+```
+
+The default view shows up to 20 recent active project observations. Use `--limit` for 1 to 50 entries. When `hasMore` is true the result is incomplete. This view has no pagination. Use a targeted `memory search` and inspect a known project ID for older results. A project detail requires both an authorized record and matching history. Resolve and archive hide the record and clear retained prior snapshots. The current body and the operation receipt remain stored. The view does not physically delete or restore data.
+
+The personal view checks the active personal grant and binding on every request. It omits inactive records from the default list. Pass `--all` only for a personal list. An authorized bare UUID can inspect a retained inactive record and its events. A personal archive is a lifecycle transition. It does not erase the body, audit evidence or prior backups. The tool never mixes personal items into the default project list.
+
 ## Optional project hooks
 
 Both `memorix hook` and the standalone `memorix-hook` check the user profile before local hook IPC. Previously the standalone executable could still feed the local daemon while manual commands used a remote profile. With an enabled profile it now skips all local capture, including during an outage. A broken profile also skips local handling. To keep local hooks, use a separate local home without a remote profile or explicitly disable the profile for that home. There is no automatic migration or upload of a previous local hook store.

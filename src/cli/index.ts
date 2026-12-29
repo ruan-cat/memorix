@@ -407,6 +407,9 @@ async function runConfiguredCli() {
   }
   if (argv[0] === 'help' || argv[0] === '--help' || argv[0] === '-h') return runMain(main);
   const profile = readRemoteProfile(effectiveHomeDirectory());
+  if (!profile && argv[0] === 'memory' && argv[1] === 'manage') {
+    throw new Error('Remote management requires an enabled remote profile. No local memory was opened.');
+  }
   if (!profile && argv[0] === 'memory' &&
       (argv[1] === 'operation' || argv[1] === 'archive' || (argv[1] === 'long-term' && argv[2] === 'replace') ||
         argv.some(arg => /^--(?:operation-id|operationId|expected-revision|expectedRevision)(?:=|$)/.test(arg)))) {
