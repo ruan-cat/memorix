@@ -25,7 +25,8 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createMemorixServer } from '../../src/server.js';
-import { archiveLongTermMemory, createManualLongTermMemory, qualifyLongTermMemory } from '../../src/memory/long-term.js';
+import { archiveLongTermMemory, createManualLongTermMemory, listLongTermMemories, qualifyLongTermMemory } from '../../src/memory/long-term.js';
+import { getTeamStore, resetTeamStore } from '../../src/team/team-store.js';
 import { resetDb } from '../../src/store/orama-store.js';
 import { getObservationStore, resetObservationStore } from '../../src/store/obs-store.js';
 import { closeAllDatabases } from '../../src/store/sqlite-db.js';
@@ -45,7 +46,7 @@ function toolText(result: any): string {
     .join('\n');
 }
 
-describe('long-term memory through the MCP micro profile', () => {
+describe('long-term memory through MCP profiles', () => {
   const previousDataDir = process.env.MEMORIX_DATA_DIR;
   let root = '';
   let projectDir = '';
@@ -70,6 +71,7 @@ describe('long-term memory through the MCP micro profile', () => {
     resetTomlConfigCache();
     resetResolvedConfigCache();
     resetObservationStore();
+    resetTeamStore();
     await resetDb();
     closeAllDatabases();
     await fs.rm(root, { recursive: true, force: true });
@@ -171,5 +173,63 @@ describe('long-term memory through the MCP micro profile', () => {
     expect(expanded).toContain('Package smoke is required before release');
     expect(expanded).toContain('"kind": "observation"');
     expect(projectId).toBeTruthy();
+  }, 30000);
+
+  it('rechecks team access for the same session, durable references and task brief', async () => {
+    const owner = await createMemorixServer(projectDir, undefined, undefined, { toolProfile: 'team' });
+    const peer = await createMemorixServer(projectDir, undefined, undefined, { toolProfile: 'team' });
+    const { projectId } = owner;
+    const start = async (server: typeof peer.server, agent: string) => {
+      const result = await getHandler(server, 'memorix_session_start')({ agent, agentType: 'codex', joinTeam: true });
+      const id = toolText(result).match(/Agent ID: (\S+)/)?.[1];
+      if (!id) throw new Error('Expected an active member');
+      return id;
+    };
+    await start(owner.server, 'owner');
+    const peerId = await start(peer.server, 'reviewer');
+    expect(getTeamStore().getAgent(peerId)?.status).toBe('active');
+    const rule = (scope: 'team' | 'project') => ({
+      entityName: 'release', type: 'decision', title: 'Release package ' + scope + ' review',
+      topicKey: 'release/' + scope, narrative: 'Run the package release ' + scope + ' review.',
+      longTerm: { kind: 'procedural', scope, tags: ['release', 'package'] },
+    });
+    const write = async (scope: 'team' | 'project') => {
+      const stored = await getHandler(owner.server, 'memorix_store')(rule(scope));
+      const id = toolText(stored).match(/Long-term memory: ([A-Za-z0-9-]+)/)?.[1];
+      if (!id) throw new Error('Expected an explicit qualified ' + scope + ' memory');
+      return id;
+    };
+    const project = await write('project');
+    const team = await write('team');
+    const list = async () => {
+      const member = getTeamStore().getAgent(peerId);
+      const reader = { projectId, agentId: peerId, isTeamMember: member?.project_id === projectId && member.status === 'active' };
+      return (await listLongTermMemories({ dataDir: owner.getProjectDataDir(), projectRoot: projectDir, reader }))
+        .map(item => item.memory.id).sort();
+    };
+    const detail = getHandler(peer.server, 'memorix_detail');
+    const read = async (id: string) => toolText(await detail({ typedRefs: ['durable:' + id], purpose: 'Review release procedure.' }));
+    const context = getHandler(peer.server, 'memorix_project_context');
+    const brief = async () => toolText(await context({ task: 'Prepare the package release review.', refresh: 'never', format: 'prompt' }));
+    expect(await list()).toEqual([project, team].sort());
+    expect(await read(project)).toContain(rule('project').title);
+    expect(await read(team)).toContain(rule('team').title);
+    const before = await brief();
+    expect(before).toContain('durable:' + project);
+    expect(before).toContain('durable:' + team);
+    expect((await getHandler(owner.server, 'team_manage')({ action: 'leave', agentId: peerId })).isError).not.toBe(true);
+    expect(getTeamStore().getAgent(peerId)?.status).toBe('inactive');
+    expect(await list()).toEqual([project]);
+    expect(await read(project)).toContain(rule('project').title);
+    const unavailable = await read(team);
+    expect(JSON.parse(unavailable).durableMemory[0].error).toBeTruthy();
+    expect(unavailable).not.toContain(rule('team').narrative);
+    const after = await brief();
+    expect(after).toContain('durable:' + project);
+    expect(after).not.toContain('durable:' + team);
+    expect(after).not.toContain(rule('team').title);
+    const rewrite = await getHandler(peer.server, 'memorix_store')({ ...rule('team'), narrative: 'Changed team review.' });
+    expect(rewrite.isError).toBe(true);
+    expect(toolText(await getHandler(owner.server, 'memorix_detail')({ typedRefs: ['durable:' + team] }))).toContain(rule('team').title);
   }, 30000);
 });
