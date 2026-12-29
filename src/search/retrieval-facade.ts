@@ -84,6 +84,13 @@ export const retrievalFacade = createRetrievalFacade(async (plan) => {
       };
     }
   }
+  // Feedback may archive one side after the scoped lookup. Do not present
+  // the surviving record as the result of a two-subject comparison.
+  if (result.requiresCompletePair && selected.entries.length === 1) {
+    selected = { ...selected, entries: [], receipt: {
+      ...selected.receipt, selectedCount: 0, omittedCount: selected.receipt.candidateCount,
+    } };
+  }
   result.recordAccess?.(selected.entries);
   return selected;
 });

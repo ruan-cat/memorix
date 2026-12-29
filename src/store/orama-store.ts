@@ -36,7 +36,7 @@ import { withTimeout, withTimeoutSignal } from '../timeout.js';
 import { getObservationStore } from './obs-store.js';
 import { getResolvedConfig } from '../config/resolved-config.js';
 import { isCjkHeavyQuery } from '../config/retrieval-strategy.js';
-import { requiredNumericIdentifiers } from '../search/required-numeric-identifiers.js';
+import { requiredNumericIdentifiers, requestsNumericPair } from '../search/required-numeric-identifiers.js';
 import { comparisonOperands, labelMatchReasons, promoteComplementaryNeighbors, promoteOverlappingNeighbors, queryOverlapTokens } from '../search/match-reasons.js';
 import { createSemanticDerivedView } from '../search/semantic-view.js';
 import {
@@ -134,6 +134,7 @@ export interface SearchDiagnostics extends RetrievalReceipt {
 const lastSearchDiagnosticsByProject = new Map<string, SearchDiagnostics>();
 const searchDerivedViewRegistry = new DerivedViewRegistry<RetrievalDerivedViewReceipt>();
 export interface SearchExecution {
+  requiresCompletePair?: boolean;
   entries: IndexEntry[];
   diagnostics: SearchDiagnostics;
   derivedViews: RetrievalDerivedViews;
@@ -1756,6 +1757,28 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
       mark('sqliteFtsAfterFilteredPage');
     }
   }
+  // Prefer a joint record. Only if none survived, try two bounded, scoped
+  // lexical lookups. A missing or ambiguous side cannot support a comparison.
+  let recoveredPair = false;
+  if (!readable.length && !options.automaticRecall && options.projectId && projectIds?.length === 1 &&
+      retrievalPlan.limit >= 2 && requestsNumericPair(originalQuery ?? '', numericTerms)) {
+    const sides = await Promise.all(numericTerms.map(query =>
+      searchPersistentLexically({ ...options, query }, projectIds, 2)));
+    const pair = sides.flatMap((side, i) => {
+      if (side?.hits.length !== 1) return [];
+      const [hit] = side.hits;
+      const doc = hit.document;
+      if (doc.admissionState && doc.admissionState !== 'qualified') return [];
+      return numericIdentifierTerms(doc.title).includes(numericTerms[i]) ? [hit] : [];
+    });
+    if (pair.length === 2 && pair[0].document.observationId !== pair[1].document.observationId) {
+      results = { count: pair.length, hits: pair };
+      readable = pair;
+      recoveredPair = true;
+      setMode('fulltext (identifier pair)');
+      mark('sqliteIdentifierPair');
+    }
+  }
   let intermediate = readable
     .map((hit) => {
       const doc = hit.document as unknown as MemorixDocument;
@@ -2200,8 +2223,8 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
         const valueLower = value.toLowerCase();
         // A corrected ID can touch Chinese text on both sides. Give credit
         // only for the retained whole token, never a prefix such as APP_230.
-        const hasSubject = numericTerms.length < mentionedTerms.length &&
-          numericIdentifierTerms(value).includes(numericTerms[0]);
+        const hasSubject = (recoveredPair || numericTerms.length < mentionedTerms.length) &&
+          numericIdentifierTerms(value).some(term => numericTerms.includes(term));
         if (hasSubject || valueLower === sentenceLiteral || queryTokens.some(t => valueLower.includes(t))) fieldHits.push(name);
       }
       const reasons = labelMatchReasons(fieldHits, mode);
@@ -2236,6 +2259,7 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   if (options.maxTokens && options.maxTokens > 0) {
     entries = applyTokenBudget(entries, options.maxTokens);
   }
+  if (recoveredPair && entries.length !== 2) entries = [];
 
   const diagnostics: SearchDiagnostics = {
     version: '1',
@@ -2265,7 +2289,8 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   if (fallbackUsed && fallbackReason) {
     derivedViews.embedding = { freshness: 'stale', rebuildStatus: 'failed', failureReason: fallbackReason };
   }
-  return { entries, diagnostics, derivedViews, recordAccess };
+  return { entries, diagnostics, derivedViews, recordAccess,
+    ...(recoveredPair ? { requiresCompletePair: true } : {}) };
 }
 
 /** Keep the historical array API for SDKs and integrations. */

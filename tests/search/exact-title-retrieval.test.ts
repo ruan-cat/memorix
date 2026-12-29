@@ -24,6 +24,8 @@ vi.mock('../../src/search/semantic-index.js', () => ({
 }));
 
 import { compactSearch } from '../../src/compact/engine.js';
+import { evaluateWorkset } from '../../src/evaluation/workset-evaluation.js';
+import { evaluateMemoryImpact } from '../evaluation/memory-impact.js';
 import { MemoryFeedbackStore } from '../../src/memory/feedback.js';
 import { initObservations, resetObservationRuntime } from '../../src/memory/observations.js';
 import { getObservationStore, initObservationStore, resetObservationStore } from '../../src/store/obs-store.js';
@@ -163,6 +165,90 @@ describe('explicit exact observation title', () => {
     expect(result.entries.map(item => item.id).sort()).toEqual([1, 2]);
   });
 
+  it('checks retrieved comparison evidence before accepting an offline judge verdict', async () => {
+    const records = [
+      row(1, { title: 'zone31 缓存', narrative: 'zone31 缓存为 8 分钟。' }),
+      row(2, { title: 'zone42 缓存', narrative: 'zone42 缓存为 3 分钟。' }),
+    ];
+    await prepare(records);
+    const question = 'zone31 和 zone42 缓存分别有多久？';
+    const id = 'cache-duration';
+    const facts = records.map(r => r.narrative);
+    const fixture = { id, title: id, task: question, expectation: {
+      requiredEvidenceIds: records.map(r => String(r.id)), maxTokens: 128,
+    } };
+    const search = async (limit: number) => {
+      const { entries } = await compactSearch({
+        query: question, projectId, reader, quality: 'fast', limit, trackAccess: false,
+      }, 'cli');
+      const selected = records.filter(r => entries.some(e => e.id === r.id && e.matchedFields?.includes('title')));
+      const prompt = selected.map(r => r.narrative).join(' ');
+      const gate = evaluateWorkset(fixture, { variant: 'candidate-workset', prompt,
+        evidenceIds: selected.map(r => String(r.id)), startHere: [], cautions: [] });
+      const task = { id, question, evidence: facts, answers: {
+        withoutMemory: '没有证据。', withMemory: prompt || '没有证据。',
+      } };
+      // A fixed rubric tests the wiring without contacting a model.
+      const judge = (_q: string, _facts: readonly string[], answer: string) =>
+        answer === facts.join(' ') ? 'correct' : 'incomplete';
+      const verdict = evaluateMemoryImpact(task, gate, judge);
+      expect(evaluateMemoryImpact(task, gate, judge, true)).toEqual(verdict);
+      return verdict;
+    };
+    expect((await search(2)).impact).toBe('helped');
+    expect((await search(1)).impact).toBeNull();
+  });
+
+  it.each(['fast', 'balanced'] as const)('recovers a complete scoped pair only (%s)', async quality => {
+    const store = await prepare([
+      row(1, { title: 'task38 重试间隔' }),
+      row(2, { title: 'task49 重试间隔' }),
+      row(3, { title: 'task490 重试间隔' }),
+      row(4, { title: 'task50 重试间隔', visibility: 'personal', createdByAgentId: 'other' }),
+      row(5, { title: 'task51 重试间隔', status: 'archived' }),
+      row(6, { title: 'task52 重试间隔', validUntil: '2021-01-01T00:00:00Z' }),
+      row(7, { title: 'task53 重试间隔', type: 'probe' }),
+      row(8, { title: 'task54 重试间隔', projectId: 'other/project' }),
+    ]);
+    const lookup = async (query: string, extra = {}) => (await compactSearch({
+      query, projectId, reader, quality, limit: 2, trackAccess: false, ...extra,
+    }, 'cli')).entries;
+    const query = 'task38和task49的重试间隔分别是多少？';
+    const hits = await lookup(query);
+    expect(hits.map(h => h.id).sort()).toEqual([1, 2]);
+    expect(hits.every(h => h.matchedFields?.includes('title'))).toBe(true);
+    expect(await lookup(query, { limit: 1 })).toEqual([]);
+    expect(await lookup(query, { maxTokens: 10 })).toEqual([]);
+    expect(await lookup('不要比较 task38 和 task49 的重试间隔')).toEqual([]);
+    expect(await lookup('别对比 task38 和 task49')).toEqual([]);
+    expect(await lookup('不用分别查 task38 和 task49')).toEqual([]);
+    expect(await lookup('只比较 task38 和 task49 的重试间隔')).toHaveLength(2);
+    expect(await lookup('task38 和 task49 都报一下重试间隔')).toHaveLength(2);
+    expect(await lookup('task38 的重试间隔是多少，task49 呢？')).toHaveLength(2);
+    expect(await lookup('task38 和 task49 都不用查')).toEqual([]);
+    expect(await lookup('task38 隔多久，task49 又是多少？')).toHaveLength(2);
+    expect(await lookup('别只查 task38，task49 的间隔也要')).toHaveLength(2);
+    expect(await lookup('只要 task38 和 task49 各自的间隔')).toHaveLength(2);
+    expect(await lookup('只问 task38，task49 是多久不重要')).toEqual([]);
+    expect(await lookup('task38 和 task49 的重试间隔，只查前者')).toMatchObject([{ id: 1 }]);
+    expect(await lookup(query, { automaticRecall: true })).toEqual([]);
+    expect(await lookup(query, { type: 'bugfix' })).toEqual([]);
+    expect(await lookup(query, { since: '2025-01-01' })).toEqual([]);
+    for (const other of ['task50', 'task51', 'task52', 'task53', 'task54', 'task4']) {
+      expect(await lookup('task38和' + other + '分别多久重试？')).toEqual([]);
+    }
+    expect(await lookup('task38 或者 task49 的重试间隔')).toEqual([]);
+    expect(await lookup('task38 与 task49.2 分别多久重试？')).toEqual([]);
+    expect(await lookup('“task38和task49的重试间隔分别是多少”在哪里？')).toEqual([]);
+    const feedback = new MemoryFeedbackStore();
+    await feedback.init(dataDir);
+    for (let i = 0; i < 2; i++) feedback.record({ projectId, candidateKind: 'observation',
+      candidateId: '2', signal: 'user-correction', sourceRef: `pair:${i}` });
+    expect(await lookup(query)).toEqual([]);
+    await store.insert(row(9, { title: 'task49 另一种重试策略' }));
+    expect(await lookup(query, { status: 'all' })).toEqual([]);
+  });
+
   it.each(['fast', 'balanced'] as const)(
     'requires the requested identifier after an explicit Chinese correction (%s)',
     async quality => {
@@ -186,7 +272,7 @@ describe('explicit exact observation title', () => {
       expect(await lookup('只查 APP_23，APP_17 的不用查，它的登录策略呢？')).toEqual([2]);
       expect(await lookup('只查 APP_23，为什么不查 APP_17？')).toEqual([]);
       expect(await lookup('我问的不是 APP_17，是 APP_24 的登录策略')).toEqual([]);
-      expect(await lookup('APP_17 和 APP_23 的登录策略有什么差异？')).toEqual([]);
+      expect((await lookup('APP_17 和 APP_23 的登录策略有什么差异？')).sort()).toEqual([1, 2]);
       expect(await lookup('先别看 APP_17，我想知道 APP_23 和它相比怎样？')).toEqual([]);
       expect(await lookup('我说的是 APP_17，它的登录策略呢？')).toEqual([1]);
     },
