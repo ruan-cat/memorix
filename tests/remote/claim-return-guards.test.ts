@@ -102,6 +102,37 @@ it('refuses to overwrite a changed legacy record', async () => {
   });
 });
 
+it.each(['same-owner', 'other-owner', 'unrelated-project'])(
+  'checks new local records already present before the return preview: %s', async change => {
+    await setup((cloud, local, checkpoint) => {
+      expect(revokeRemoteDevice(cloud.config.accessDir, cloud.laptop)).toBe(true);
+      connections(cloud, local, true, db => {
+        const input = { ...db, ...identity, source: 'west', legacyOwner, checkpoint };
+        const copy = readClaimSnapshot(db.local, 'west', legacyOwner)[0];
+        const id = '00000000-0000-4000-8000-000000000002';
+        const ownerId = change === 'other-owner' ? 'different-local-owner' : legacyOwner;
+        const isProject = change === 'unrelated-project';
+        LongTermMemoryStore.withTransaction(db.local, store => {
+          store.insert({ ...copy.memory, id, ownerId, ...(isProject
+            ? { scope: 'project' as const, portability: 'project-bound' as const } : {}) });
+          store.insertEvidence({ memoryId: id, kind: isProject ? 'manual' : 'user', referenceId: ownerId,
+            relation: isProject ? 'supports' : 'user-confirmed', createdAt: at });
+          store.recordEvent({ memoryId: id, kind: 'created', toState: 'candidate', createdAt: at });
+          store.recordEvent({ memoryId: id, kind: 'qualified', fromState: 'candidate', toState: 'qualified', createdAt: at });
+        });
+        const before = snapshot(db.local);
+        if (change === 'same-owner') {
+          expect(() => previewPersonalReturn(input)).toThrow(/legacy copy diverged/);
+          expect(() => restorePersonalCopy(input, 'unused')).toThrow(/legacy copy diverged/);
+        } else {
+          const preview = previewPersonalReturn(input);
+          expect(restorePersonalCopy(input, preview.digest)).toMatchObject({ updated: 0, inserted: 0 });
+        }
+        expect(snapshot(db.local)).toEqual(before);
+      });
+    });
+  });
+
 it('rejects stale approval and a checkpoint for the wrong batch without writing', async () => {
   await setup((cloud, local, checkpoint) => {
     expect(revokeRemoteDevice(cloud.config.accessDir, cloud.laptop)).toBe(true);

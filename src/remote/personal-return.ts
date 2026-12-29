@@ -115,9 +115,15 @@ function buildReturn(input: ReturnInput) {
     if (!original || claimDigest(original) !== link.source_hash || mapped.has(String(link.target_id))) {
       throw new Error('The legacy copy diverged. Reconcile it before resuming writes.');
     }
+    oldByKey.delete(String(link.source_key));
     mapped.set(String(link.target_id), original);
   }
   if (!mapped.size) throw new Error('The legacy owner is not part of this batch.');
+  // A disconnected device can create new IDs before the very first preview.
+  // Unreviewed personal rows must be reconciled before enabling that copy.
+  if ([...oldByKey.values()].some(row => row.memory.scope === 'user')) {
+    throw new Error('The legacy copy diverged. Review unclaimed personal records before resuming writes.');
+  }
   const localId = (id: string) => mapped.get(id)?.memory.id ?? id;
   const changes = [];
   const collision = local.prepare('SELECT 1 FROM long_term_memories WHERE id=?');
