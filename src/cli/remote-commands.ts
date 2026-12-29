@@ -12,10 +12,11 @@ import {
 } from './commands/operator-shared.js';
 import { getCliInvocation } from './invocation.js';
 import { projectRemoteContext } from './remote-context.js';
+import { RemoteCliError } from './remote-error.js';
 import type { RemoteProfile } from './remote-profile.js';
 import { createRemoteCliReader } from './remote-transport.js';
 
-const unsupported = () => new Error('Remote read-only mode or unsupported command. No local operation was performed.');
+const unsupported = () => new RemoteCliError('unsupported', 'Remote read-only mode or unsupported command. No local operation was performed.');
 
 /** Use the native option definitions, but never enter their local storage handlers. */
 export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
@@ -46,7 +47,10 @@ export async function runRemoteCli(profile: RemoteProfile, argv: string[]) {
     return runRemoteWrite(profile, action, args, positional);
   }
   if (!(action === 'search' || (command === 'memory' && (action === 'detail' || action === 'history')) || command === 'context')) throw unsupported();
-  if (args.scope && args.scope !== 'project') throw unsupported();
+  // A narrower request must never succeed with ordinary project results.
+  if ((args.scope !== undefined && args.scope !== 'project') ||
+      (args.visibility !== undefined && args.visibility !== 'project') ||
+      args.ownerId !== undefined || args['owner-id'] !== undefined) throw unsupported();
   const { project: local } = resolveCliGitProject();
   if (!local.gitRemote) throw new Error('Remote reads require a Git repository with an origin.');
   const reader = createRemoteCliReader(profile, local.gitRemote);

@@ -43,6 +43,19 @@ it('runs remote CLI reads with project isolation and refuses unsupported operati
     const full = await run('memory', 'search', '--query', 'Birch', '--quality', 'thorough', '--json');
     expect(full.entries).toEqual([expect.objectContaining({ id: f.id })]);
     expect(full.retrieval).toMatchObject({ quality: 'thorough' });
+    const explicit = await run('memory', 'search', '--visibility', 'project', '--query', 'Birch', '--json');
+    expect(explicit.entries).toEqual([expect.objectContaining({ id: f.id })]);
+    log.mockClear();
+    for (const args of [
+      ['search', '--query', 'Birch', '--visibility', 'team'],
+      ['memory', 'search', '--query', 'Birch', '--visibility', 'personal'],
+      ['memory', 'detail', '--id', String(f.id), '--owner-id', 'same-agent'],
+      ['memory', 'history', '--id', String(f.id), '--scope', 'team'],
+      ['context', '--task', 'Birch', '--visibility', 'personal'],
+    ]) {
+      await expect(runRemoteCli(profile, [...args, '--json'])).rejects.toMatchObject({ code: 'unsupported' });
+    }
+    expect(log).not.toHaveBeenCalled();
     const detail = await run('memory', 'detail', '--ids', `${f.id},${f.otherId}`, '--json');
     expect(detail.documents).toEqual([expect.objectContaining({ observationId: f.id, narrative: 'second branch' })]);
     const topic = await run('memory', 'detail', '--topic-key', 'branch', '--json');

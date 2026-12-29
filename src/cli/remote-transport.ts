@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { normalizeRemoteOrigin, validRepositoryPath } from '../remote/origin.js';
 import { MCP_MODERN_PROTOCOL_VERSION as version } from '../server/mcp-discovery.js';
 import { OBSERVATION_ICONS, type ObservationType, type RetrievalQuality } from '../types.js';
+import { RemoteCliError } from './remote-error.js';
 import type { RemoteProfile } from './remote-profile.js';
 import { getCliVersion } from './version.js';
 
@@ -40,10 +41,12 @@ const retrieval = z.object({
 });
 
 function invalid() {
-  return new Error('Invalid remote CLI response. Check the read-only MCP endpoint and project binding.');
+  return new RemoteCliError('invalid_response', 'Invalid remote CLI response. Check the read-only MCP endpoint and project binding.');
 }
 
-export class RemoteAccessDenied extends Error {}
+export class RemoteAccessDenied extends RemoteCliError {
+  constructor(message: string) { super('forbidden', message); }
+}
 
 /** Send one stateless MCP call without interpreting its JSON envelope. */
 export async function postRemoteMcp(profile: RemoteProfile, remote: string, name: string, input: Record<string, unknown>): Promise<unknown> {
@@ -64,13 +67,13 @@ export async function postRemoteMcp(profile: RemoteProfile, remote: string, name
         'io.modelcontextprotocol/clientCapabilities': {},
       },
     } }),
-  }).catch(() => { throw new Error('Remote memory service unavailable. Check the connection.'); });
+  }).catch(() => { throw new RemoteCliError('unavailable', 'Remote memory service unavailable. Check the connection.'); });
   if (response.status !== 200) {
     await response.body?.cancel().catch(() => {});
     if (response.status === 401 || response.status === 403) {
       throw new RemoteAccessDenied('Remote access denied. Check the device grant and Git origin.');
     }
-    throw new Error(`Remote memory service unavailable (HTTP ${response.status}).`);
+    throw new RemoteCliError('unavailable', `Remote memory service unavailable (HTTP ${response.status}).`);
   }
   if (!/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '') ||
       response.headers.has('mcp-session-id') || response.headers.has('mcp-project-handle')) {

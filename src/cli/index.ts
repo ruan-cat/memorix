@@ -22,6 +22,7 @@ import { installCliPipeErrorGuard } from './pipe-errors.js';
 import { normalizeCliInvocation } from './invocation.js';
 import { printCliGuideForHelp, renderCliGuide } from './command-guide.js';
 import { shouldDefaultToMcp } from './default-mode.js';
+import { RemoteCliError } from './remote-error.js';
 import { readRemoteProfile } from './remote-profile.js';
 import { effectiveHomeDirectory } from '../project/launch-root.js';
 
@@ -416,7 +417,8 @@ try {
     runConfiguredCli().catch(error => {
       const message = error instanceof Error ? error.message : 'Remote memory command failed.';
       const json = process.argv.some(arg => ['--json', '--brief-json', '--briefJson'].includes(arg));
-      console.error(json ? JSON.stringify({ error: message }, null, 2) : 'Error: ' + message);
+      const code = error instanceof RemoteCliError ? error.code : undefined;
+      console.error(json ? JSON.stringify({ error: message, code }, null, 2) : 'Error: ' + message);
       process.exitCode = 1;
     });
   }

@@ -114,6 +114,9 @@ describe('remote CLI reader transport', () => {
         let error: unknown;
         try { await reader.search('query', 'balanced', 10); } catch (caught) { error = caught; }
         expect(error).toBeInstanceOf(Error);
+        const code = scenario === 'denied' ? 'forbidden' :
+          scenario === 'unavailable' || scenario === 'redirect' ? 'unavailable' : 'invalid_response';
+        expect(error).toMatchObject({ code });
         expect(String(error).includes(credential)).toBe(false);
         expect(redirected).toBe(false);
       } finally {

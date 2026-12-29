@@ -11,6 +11,7 @@ import { buildPersonalRequest } from './remote-personal-args.js';
 import {
   findPending, personalScope, releasePersonal, reservePersonal, type PendingPersonal,
 } from './remote-personal-pending.js';
+import { RemoteCliError } from './remote-error.js';
 import type { RemoteProfile } from './remote-profile.js';
 import { postRemoteMcp, RemoteAccessDenied } from './remote-transport.js';
 
@@ -34,24 +35,33 @@ export async function readPersonalSelection(
   if (!profile.personalContext || !personalContextInput.safeParse({ task }).success) {
     throw new Error('Personal context requires opt-in and a task of at most 4096 characters.');
   }
-  const invalid = () => new Error('Unverified personal context. No project-only or local fallback was used.');
-  const unsupported = () => new Error('Personal context is not available on this service.');
+  const invalid = () => new RemoteCliError('invalid_response', 'Unverified personal context. No project-only or local fallback was used.');
+  const unsupported = () => new RemoteCliError('unsupported', 'Personal context is not available on this service.');
+  const refusal = (code: string, isError?: boolean) => {
+    if (!isError) return invalid();
+    if (code === 'forbidden') return new RemoteCliError('forbidden', 'Personal access denied. Check the device grant.');
+    if (code === 'unsupported') return unsupported();
+    if (code === 'storage_error') return new RemoteCliError('unavailable', 'Personal service unavailable.');
+    return invalid();
+  };
   let expected = verified;
   if (!expected) {
     const capabilities = await postRemoteMcp(profile, remote, 'memorix_long_term', { action: 'capabilities' });
     if (missingTool.safeParse(capabilities).success) throw unsupported();
     const preflight = envelope.safeParse(capabilities);
-    if (!preflight.success || preflight.data.result.isError) throw invalid();
-    const page = preflight.data.result.structuredContent;
-    if (!page.ok || page.action !== 'capabilities' || page.projectId !== projectId) throw invalid();
+    if (!preflight.success) throw invalid();
+    const { isError, structuredContent: page } = preflight.data.result;
+    if (!page.ok) throw refusal(page.code, isError);
+    if (isError || page.action !== 'capabilities' || page.projectId !== projectId) throw invalid();
     expected = page.personal;
   }
   const response = await postRemoteMcp(profile, remote, 'memorix_personal_context', { task });
   if (missingTool.safeParse(response).success) throw unsupported();
   const parsed = contextEnvelope.safeParse(response);
-  if (!parsed.success || parsed.data.result.isError) throw invalid();
-  const page = parsed.data.result.structuredContent;
-  if (!page.ok || page.projectId !== projectId || page.task !== task.trim() ||
+  if (!parsed.success) throw invalid();
+  const { isError, structuredContent: page } = parsed.data.result;
+  if (!page.ok) throw refusal(page.code, isError);
+  if (isError || page.projectId !== projectId || page.task !== task.trim() ||
       page.personal.binding !== expected.binding || page.personal.write !== expected.write) throw invalid();
   return page.selection;
 }
@@ -103,9 +113,9 @@ function describe(page: Page) {
 
 export async function runRemotePersonalCli(profile: RemoteProfile, raw: string[]) {
   const json = raw.includes('--json');
-  const fail = (code: string, error: string) => {
+  const fail = (code: string, error: string, reason?: RemoteCliError['code']) => {
     process.exitCode = 1;
-    console.error(json ? JSON.stringify({ error, code }) : 'Error (' + code + '): ' + error);
+    console.error(json ? JSON.stringify({ error, code, reason }) : 'Error (' + code + '): ' + error);
   };
   const unknown = () => fail('outcome_unknown',
     'No verified receipt. Repeat the same command or run memory long-term operation. The original operation ID is retained.');
@@ -155,7 +165,8 @@ export async function runRemotePersonalCli(profile: RemoteProfile, raw: string[]
       await readPersonalSelection(profile, remote, caps.projectId, '', caps.personal);
     } catch (error) {
       return error instanceof RemoteAccessDenied ? denied() :
-        fail('context_unavailable', 'Personal context was requested but could not be verified.');
+        fail('context_unavailable', 'Personal context was requested but could not be verified.',
+          error instanceof RemoteCliError ? error.code : undefined);
     }
     const personal = { ...caps.personal, write: !!profile.write && caps.personal.write, context: true };
     return emitResult({ project: { ...local.project, id: caps.projectId }, ...caps, personal },

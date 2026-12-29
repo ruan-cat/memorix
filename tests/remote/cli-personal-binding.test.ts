@@ -24,6 +24,20 @@ describe('verified personal context before CLI projection', () => {
     ]);
   });
 
+  it.each([
+    ['missing tool', { jsonrpc: '2.0', id: 1, error: { code: -32601 } }, 'unsupported'],
+    ['revoked grant', { jsonrpc: '2.0', id: 1, result: { isError: true, structuredContent: { ok: false, code: 'forbidden' } } }, 'forbidden'],
+    ['invalid binding', response({ ...context, projectId: 'other/project' }), 'invalid_response'],
+    ['inconsistent denial', response({ ok: false, code: 'forbidden' }), 'invalid_response'],
+  ] as const)('identifies %s at preflight and selection without returning a partial brief', async (_label, reply, code) => {
+    const send = vi.spyOn(transport, 'postRemoteMcp').mockResolvedValue(reply);
+    await expect(read()).rejects.toMatchObject({ code });
+    expect(send).toHaveBeenCalledOnce();
+    send.mockResolvedValueOnce(response(caps));
+    await expect(read()).rejects.toMatchObject({ code });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   it('does not send a task after an inconsistent preflight', async () => {
     const send = vi.spyOn(transport, 'postRemoteMcp').mockResolvedValue(response({ ...caps, projectId: 'other/project' }));
     await expect(read()).rejects.toThrow(/Unverified/);

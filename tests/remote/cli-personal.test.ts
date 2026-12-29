@@ -102,6 +102,19 @@ describe('remote personal CLI', () => {
     expect(existsSync(join(root, 'local-decoy'))).toBe(false);
   });
 
+  it.each([
+    [{ jsonrpc: '2.0', id: 1, error: { code: -32602 } }, 'unsupported'],
+    [{ jsonrpc: '2.0', id: 1, result: { isError: true, structuredContent: { ok: false, code: 'forbidden' } } }, 'forbidden'],
+    [null, 'invalid_response'],
+  ] as const)('keeps the context error code and reports a specific reason %#', async (reply, reason) => {
+    send.mockResolvedValueOnce(capabilities()).mockResolvedValueOnce(reply);
+    await runRemoteCli({ ...profile, personalContext: true }, ['memory', 'long-term', 'capabilities', '--json']);
+    expect(log).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(String(error.mock.calls.at(-1)?.[0]))).toMatchObject({ code: 'context_unavailable', reason });
+    expect(existsSync(join(root, 'local-decoy'))).toBe(false);
+  });
+
   it('rejects forged owner input without sending any write', async () => {
     send.mockResolvedValue(capabilities());
     await runRemoteCli(profile, ['memory', 'long-term', 'add', '--scope', 'user', '--text', 'synthetic',
