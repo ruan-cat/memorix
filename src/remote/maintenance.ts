@@ -69,11 +69,17 @@ function processor(db: Connection, arg: Options) {
   const evidence = new EvidenceCardStore(db);
   const claims = new ClaimStore(db);
   const graph = new CodeGraphStore(db, dataDir);
+  // The (project_id, status, run_after) index can seek each status separately.
+  // The global first row must be the first row of one of these three groups.
+  const first = (condition: string) => `(SELECT rowid FROM maintenance_jobs
+    WHERE project_id=? AND ${supported} AND ${condition}
+    ORDER BY run_after, created_at, rowid LIMIT 1)`;
   const next = db.prepare(`
     SELECT id, kind, dedupe_key, payload_json, attempts, max_attempts, rerun_requested, status, created_at, updated_at
-    FROM maintenance_jobs WHERE project_id = ? AND ${supported} AND (
-      (status IN ('pending','retry') AND run_after <= ?) OR
-      (status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?)
+    FROM maintenance_jobs WHERE rowid IN (
+      ${first("status='pending' AND run_after <= ?")},
+      ${first("status='retry' AND run_after <= ?")},
+      ${first("status='running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?")}
     ) ORDER BY run_after, created_at, rowid LIMIT 1
   `);
   const source = db.prepare('SELECT * FROM observations WHERE projectId=? AND id=?');
@@ -121,7 +127,7 @@ function processor(db: Connection, arg: Options) {
   `);
   function candidate(): Job | undefined {
     const now = Date.now();
-    const job: Job | undefined = next.get(projectId, now, now);
+    const job: Job | undefined = next.get(projectId, now, projectId, now, projectId, now);
     if (job && arg.quietMs && job.status === 'pending' && now - job.created_at < 5000) {
       const changed = Math.max(job.updated_at, latest.get(projectId)?.updated_at ?? 0);
       if (now - changed < arg.quietMs) return;
