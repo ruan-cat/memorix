@@ -105,6 +105,8 @@ The CLI requests `view: "cli"` on the existing search and detail tools. The defa
 
 An authorized search without matches succeeds with empty entries. A failed connection, revoked access, invalid binding or malformed response returns a nonzero exit code with a diagnostic on stderr. JSON reads produce no successful payload on failure. No local memory lookup or write is attempted. The read-only profile refuses writes, refresh-always, fallback budgets and session actions. Use a compatible server before enabling this profile.
 
+Remote observation reads cover eligible project records only. Omit the audience selector or use `--visibility project`. A team or personal visibility filter, a non-project scope, or an owner ID on these reads fails with `unsupported`. Earlier experimental clients could ignore the visibility filter and return project rows. Use `memory long-term` for authorized user preferences. Team observations, personal observations and project or team long-term records have no remote read or write route here. A personal write grant cannot authorize a project operation, and a project writer needs a separate personal grant.
+
 To explicitly return to local mode, replace the JSON with `{ "enabled": false }`. A missing profile also retains the local default. A broken selected profile fails closed. Keep any server process under a separate home with no client profile. Choosing the profile does not copy or migrate memories.
 
 ## Manual CLI writes
@@ -250,6 +252,8 @@ memorix context --cwd /path/to/repo "Draft a weekly report title" --refresh neve
 
 The CLI checks the effective capability with an empty task and reports `personal.context: true` on success. With the option enabled, `context` and an authorized `resume` request a separate selection for the complete task, verify its project and personal binding, then render it alongside project context. A missing tool, invalid response, denied access or unavailable service stops the command. A successful empty selection is valid. The personal query accepts at most 4096 UTF-16 code units. The 512-character project search limit still applies to the project query. Keep secrets out of task text.
 
+For a failed remote brief, check the exit status and read JSON from stderr. A classified `code` distinguishes a missing tool (`unsupported`), rejected access (`forbidden`), a connection or service failure (`unavailable`) and an unverifiable reply (`invalid_response`). The personal capabilities command keeps `context_unavailable` when its optional context check fails and can add a more specific `reason`. A failed check produces no partial brief, even when the project read succeeded. On MCP, check the JSON-RPC error, tool error flag and structured result as well as the HTTP status.
+
 The read-only MCP tool `memorix_personal_context` accepts only `{"task":"..."}`. It is discoverable by authorized clients of either protocol when enabled on the listener. The original `memorix_long_term` v1 response keeps `context: false` for compatibility. Discover the separate tool or call it with an empty task to check support. The CLI profile controls CLI behavior only. A native MCP client decides when to call a tool. Starting an agent alone does not guarantee recall.
 
 The service checks current enrollment, provenance, scope and lifecycle before ranking. It looks beyond the manual list page and retains up to three lexical matches. An empty task returns no personal records. User-portable records can travel to other authorized projects of the same person. Project-bound records stay in their origin project. Matches are suggestions and explicit task constraints take precedence. Read-only selection neither embeds text nor changes access counters.
@@ -269,6 +273,8 @@ Use an experimental client and service with this action in `memorix_long_term`. 
 ### Recover a personal write
 
 After `outcome_unknown`, **repeat the original command on the same client profile**. The CLI reuses the pending operation ID across process restarts and agent changes. Alternatively, `memorix memory long-term operation --cwd /path/to/repo --json` checks the single pending receipt. With multiple pending writes, repeat the matching command or select a known `--operation-id`. A missing receipt leaves the operation pending. A mismatch in the bound user, endpoint, project or request stops automatic recovery.
+
+If a device key was rotated, use the new key for the same verified person, original endpoint and project. The same command can still recover the original operation even when the agent label changes. If a different user is active, restore the original profile before retrying. A `no_pending` result applies to the current binding. Identical intent under another binding can return `pending_conflict`. Leave the original marker intact.
 
 The CLI stores IDs and fingerprints in `~/.memorix/remote-personal-pending`. Protect that directory with the same account permissions as the profile. Keep it until the outcome is confirmed. It contains no memory bodies, reasons or device credentials. Automatic recovery needs the original profile state. A fresh device cannot infer an unknown ID. After a verified success, a new add with a fresh ID creates a new record.
 
