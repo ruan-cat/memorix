@@ -264,3 +264,20 @@ it('does not derive an active claim after the source is resolved', async () => {
       WHERE k.projectId=? AND k.status='active' AND e.evidenceId=?`, 'library/catalog', `observation:${id}`)).toEqual([]);
   } finally { f.cleanup(); vi.unstubAllEnvs(); }
 });
+it('keeps explicit retention effective when a busy batch exhausts its time budget', async () => {
+  vi.stubEnv('MEMORIX_EMBEDDING', 'off');
+  const f = await makeRemoteMcpFixture();
+  try {
+    const id = seed(f);
+    const clock = vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValueOnce(1).mockReturnValue(300);
+    try {
+      const r = runRemoteMaintenance({ ...options(f), apply: true, retainCompleted: 0 });
+      expect(r.processed).toBe(1);
+      expect(r.pruned).toBeGreaterThan(0);
+    } finally { clock.mockRestore(); }
+    const jobs = read(f, `SELECT status FROM maintenance_jobs WHERE project_id=? AND dedupe_key IN (?, ?)`,
+      'library/catalog', `claim-derive:${id}`, `observation-project:${id}`);
+    expect(jobs).toEqual([expect.objectContaining({ status: 'pending' })]);
+    expect(read(f, 'SELECT * FROM remote_operations')).toHaveLength(1);
+  } finally { f.cleanup(); vi.unstubAllEnvs(); }
+});

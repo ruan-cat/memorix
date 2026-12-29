@@ -115,9 +115,27 @@ function processor(db: Connection, arg: Options) {
     return next.get(projectId, now, now);
   }
 
-  const advance = db.transaction(() => {
+  // Keep the history budget independent of the time left at the end of a
+  // full batch. Only the operator-selected project and completed kinds qualify.
+  const expired = db.prepare(`
+    SELECT id FROM maintenance_jobs WHERE project_id=? AND ${supported}
+      AND status='completed' AND completed_at IS NOT NULL AND lease_owner IS NULL
+    ORDER BY completed_at DESC, rowid DESC LIMIT ? OFFSET ?
+  `);
+  function prune(limit: number): number {
+    if (arg.retainCompleted === undefined || limit < 1) return 0;
+    const rows = expired.all(projectId, limit, arg.retainCompleted) as { id: string }[];
+    if (!rows.length) return 0;
+    return Number(db.prepare(`
+      DELETE FROM maintenance_jobs WHERE project_id=? AND ${supported}
+        AND status='completed' AND completed_at IS NOT NULL AND lease_owner IS NULL
+        AND id IN (SELECT value FROM json_each(?))
+    `).run(projectId, JSON.stringify(rows.map(r => r.id))).changes);
+  }
+
+  const advance = db.transaction((pruneLimit: number) => {
     const job = candidate();
-    if (!job) return 'idle';
+    if (!job) return;
     const now = Date.now();
     const attempts = job.status === 'running' && job.rerun_requested && job.attempts >= job.max_attempts
       ? 0 : job.attempts;
@@ -140,10 +158,11 @@ function processor(db: Connection, arg: Options) {
     const delay = outcome === 'retry' ? Math.min(60_000, 1000 * 2 ** (count - 1)) : 0;
     if (ack.run(outcome, count, now, success ? now : null, success ? null : 'projection unavailable',
       now + delay, job.id, projectId).changes !== 1) throw new Error('Job was not acknowledged');
+    const removed = success ? prune(pruneLimit) : 0;
     if (pages.get().page_count * pageSize > arg.maxDatabaseMiB * MiB) throw new LimitReached();
-    return outcome;
+    return { outcome, removed };
   });
-  return { candidate, advance: advance.immediate };
+  return { candidate, prune, advance: advance.immediate };
 }
 
 function freeSpace(dir: string): number {
@@ -192,30 +211,17 @@ export function runRemoteMaintenance(input: z.input<typeof options>) {
     try {
       db.exec('PRAGMA busy_timeout=0; PRAGMA foreign_keys=ON');
       if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') throw new Error('Expected DELETE mode');
-      const { candidate, advance } = processor(db, arg);
+      const { candidate, prune, advance } = processor(db, arg);
       const withinBudget = () => performance.now() - start < arg.budgetMs;
       while (processed + failed < arg.limit && withinBudget() && candidate()) {
         if (freeSpace(dataDir) < arg.minFreeMiB * MiB) return report('disk');
-        const result = advance();
-        if (result === 'idle') break;
-        if (result === 'completed') processed++;
+        const result = advance(arg.limit - pruned);
+        if (!result) break;
+        pruned += result.removed;
+        if (result.outcome === 'completed') processed++;
         else failed++;
       }
-      // Zero is an explicit operator choice. No pruning when the option is absent.
-      if (arg.retainCompleted !== undefined && withinBudget()) {
-        const old = db.prepare(`
-          SELECT id FROM maintenance_jobs WHERE project_id=? AND ${supported}
-            AND status='completed' AND completed_at IS NOT NULL AND lease_owner IS NULL
-          ORDER BY completed_at DESC, rowid DESC LIMIT ? OFFSET ?
-        `).all(projectId, arg.limit, arg.retainCompleted) as { id: string }[];
-        if (old.length && withinBudget()) {
-          pruned = db.prepare(`
-            DELETE FROM maintenance_jobs WHERE project_id=? AND ${supported}
-              AND status='completed' AND completed_at IS NOT NULL AND lease_owner IS NULL
-              AND id IN (SELECT value FROM json_each(?))
-          `).run(projectId, JSON.stringify(old.map(x => x.id))).changes;
-        }
-      }
+      if (!processed && withinBudget()) pruned += prune(arg.limit);
       return report('ready', stats(db, projectId));
     } finally { db.close(); }
   } catch (e) {
