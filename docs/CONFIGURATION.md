@@ -172,6 +172,8 @@ The experimental [remote CLI profile](REMOTE_READER.md#manual-cli-reads) is sele
 
 The profile defaults to read-only. [Remote project writes](REMOTE_READER.md#manual-cli-writes) also require `"write": true`, an operator-issued write grant for the origin and a dedicated `serve-http --remote-read-write` listener. A selected but unavailable service never queues or redirects writes to the local database.
 
+Stateful MCP clients need the additional server flag [`--remote-stateful-writes`](REMOTE_READER.md#write-scope-and-retention) to use project observation writes. It defaults to off. Manual CLI commands use the stateless transport and need no change.
+
 Add `--remote-personal` to a dedicated remote listener for [personal long-term records](REMOTE_READER.md#personal-long-term-memory). Each device requires a verified personal grant in addition to a project binding. The local owner's environment variable cannot select a remote user.
 
 ### `[agent]`
