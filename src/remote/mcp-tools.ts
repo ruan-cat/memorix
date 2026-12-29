@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { containsCredential } from '../memory/secret-filter.js';
 import { detailForCli, searchForCli } from './cli-projection.js';
 import { readRemoteProject, withRemotePage, type RemoteObservation, type RemoteReadConfig } from './reader.js';
+import { waitForRemoteLock, type HttpAttempt } from './lock-wait.js';
 
 const id = z.number().int().positive();
 
@@ -45,11 +46,18 @@ function result<T extends { ok: boolean }>(value: T) {
   };
 }
 
+export async function callRemoteHttpTool(
+  config: RemoteReadConfig, credential: string, origin: string, name: string, input: unknown, signal: AbortSignal,
+) {
+  const value = await waitForRemoteLock(signal, attempt => callRemoteTool(config, credential, origin, name, input, attempt));
+  return 'structuredContent' in value ? value : result({ ok: false, code: 'unavailable' });
+}
+
 export function callRemoteTool(
-  config: RemoteReadConfig, credential: string, origin: string, name: string, input: unknown,
+  config: RemoteReadConfig, credential: string, origin: string, name: string, input: unknown, attempt?: HttpAttempt,
 ) {
   const invalid = () => result({ ok: false, code: 'invalid_request' });
-  const read = (request: Record<string, unknown>) => readRemoteProject(config, credential, { ...request, origin });
+  const read = (request: Record<string, unknown>) => readRemoteProject(config, credential, { ...request, origin }, attempt);
   switch (name) {
     case 'memorix_session_start':
       // Agent names are descriptive only. Authority comes from the current request.
@@ -61,7 +69,7 @@ export function callRemoteTool(
       const { query, limit } = parsed.data;
       if (!query.trim() || query.includes('\0')) return invalid();
       if (parsed.data.view === 'cli') {
-        return result(withRemotePage(config, credential, origin, (db, project) => searchForCli(db, project, parsed.data)));
+        return result(withRemotePage(config, credential, origin, (db, project) => searchForCli(db, project, parsed.data), attempt));
       }
       if (parsed.data.quality !== undefined || parsed.data.browse !== undefined) return invalid();
       return result(read({ action: 'search', query, limit: limit ?? 20 }));
@@ -79,7 +87,7 @@ export function callRemoteTool(
         if (!!ids === !!topicKey || (topicKey && (topicKey.trim() !== topicKey || /[\r\n\0]/.test(topicKey) || containsCredential(topicKey)))) {
           return invalid();
         }
-        return result(withRemotePage(config, credential, origin, (db, project) => detailForCli(db, project, parsed.data)));
+        return result(withRemotePage(config, credential, origin, (db, project) => detailForCli(db, project, parsed.data), attempt));
       }
       if (!ids || topicKey !== undefined) return invalid();
       const data: RemoteObservation[] = [];

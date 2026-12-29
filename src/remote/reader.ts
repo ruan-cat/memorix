@@ -13,6 +13,7 @@ import { authorizeRemoteRead } from './access.js';
 import { acceptsRemoteAliasState } from './aliases.js';
 import { openReadOnly, type DatabaseSync } from './database.js';
 import { normalizeRemoteOrigin } from './origin.js';
+import { retryReadLock, type HttpAttempt } from './lock-wait.js';
 
 export interface RemoteReadConfig {
   /** Absolute directories chosen by the host, never by the client. */
@@ -144,17 +145,17 @@ function readPage(db: DatabaseSync, projectId: string, request: RemoteReadReques
 
 /** Stateless. A successful binding is a receipt, never authority for the next call. */
 export function readRemoteProject(
-  config: RemoteReadConfig, credential: string, input: unknown,
+  config: RemoteReadConfig, credential: string, input: unknown, attempt?: HttpAttempt,
 ): RemoteReadResponse {
   const parsed = requestSchema.safeParse(input);
   if (!parsed.success) return { ok: false, code: 'invalid_request' };
-  return withRemotePage(config, credential, parsed.data.origin, (db, projectId) => readPage(db, projectId, parsed.data));
+  return withRemotePage(config, credential, parsed.data.origin, (db, projectId) => readPage(db, projectId, parsed.data), attempt);
 }
 
 /** Internal to the reader. Both MCP projections share the same read transaction and grant checks. */
 export function withRemotePage<T extends { data: unknown }>(
   { dataDir, accessDir }: RemoteReadConfig, credential: string, origin: string,
-  read: (db: DatabaseSync, projectId: string) => T,
+  read: (db: DatabaseSync, projectId: string) => T, attempt?: HttpAttempt,
 ): AuthorizedPage<T> {
   const remote = normalizeRemoteOrigin(origin);
   const denied = { ok: false, code: 'denied' } as const;
@@ -185,7 +186,8 @@ export function withRemotePage<T extends { data: unknown }>(
     } finally {
       db.close();
     }
-  } catch {
+  } catch (error) {
+    retryReadLock(error, attempt);
     return { ok: false, code: 'unavailable' };
   }
 }

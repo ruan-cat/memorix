@@ -11,8 +11,8 @@ import {
 } from '../cli/commands/http-mcp-transport.js';
 import { createMcpStartupDiscoverResult, getMcpServerInfo, MCP_MODERN_PROTOCOL_VERSION } from '../server/mcp-discovery.js';
 import { activeDeviceDigests, deviceDigest, withRemotePersonalGrant, withRemoteWriteGrant } from './access.js';
-import { callRemoteTool, remoteTools } from './mcp-tools.js';
-import { waitForRemoteLock } from './lock-wait.js';
+import { callRemoteHttpTool, remoteTools } from './mcp-tools.js';
+import { waitForRemoteLock, withRemoteLockBudget } from './lock-wait.js';
 import { operationInput } from './operation.js';
 import { normalizeRemoteOrigin } from './origin.js';
 import { personalContextInput } from './personal-context-contract.js';
@@ -142,7 +142,7 @@ function legacyServer(config: Options, origin: string) {
     if (params.name === sessionTool.name && config.allowSessions && config.allowWrites) {
       return sessionCall(config, token, origin, params.arguments, extra.signal);
     }
-    return callRemoteTool(config, token, origin, params.name, params.arguments ?? {});
+    return callRemoteHttpTool(config, token, origin, params.name, params.arguments ?? {}, extra.signal);
   });
   return server;
 }
@@ -183,7 +183,7 @@ export function createRemoteMcpHandler(options: Options) {
       server.registerTool(tool.name, {
         description: tool.description, inputSchema: fromJsonSchema(tool.inputSchema),
         annotations: tool.annotations,
-      }, async (args) => callRemoteTool(options, token, origin, tool.name, args));
+      }, (args, request) => callRemoteHttpTool(options, token, origin, tool.name, args, request.mcpReq.signal));
     }
     if (personalEnabled(options, token, origin)) {
       if (options.allowPersonalContext) {
@@ -242,9 +242,15 @@ export function createRemoteMcpHandler(options: Options) {
     const origins = headers['mcp-project-origin'];
     const origin = origins?.length === 1 && normalizeRemoteOrigin(origins[0]);
     if (!origin) return fail(res, 403, 'Access denied');
-    const binding = readRemoteProject(options, credential, { action: 'bind', origin });
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res.once('close', cancel);
+    const binding = await waitForRemoteLock(controller.signal, attempt =>
+      readRemoteProject(options, credential, { action: 'bind', origin }, attempt))
+      .finally(() => res.off('close', cancel));
+    if (controller.signal.aborted || res.destroyed) return;
     if (!binding.ok) {
-      if (binding.code === 'unavailable') return fail(res, 503, 'Read store unavailable');
+      if (binding.code === 'unavailable' || binding.code === 'storage_error') return fail(res, 503, 'Read store unavailable');
       return fail(res, 403, 'Access denied');
     }
     const device = deviceDigest(credential);
@@ -333,7 +339,7 @@ export function createRemoteMcpHandler(options: Options) {
   return {
     async handle(req: IncomingMessage, res: ServerResponse) {
       try {
-        await route(req, res);
+        await withRemoteLockBudget(() => route(req, res));
       } catch (error) {
         if (res.headersSent) res.destroy();
         else if (error instanceof HttpPayloadTooLargeError) fail(res, 413, 'Payload too large');
