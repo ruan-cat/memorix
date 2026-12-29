@@ -162,7 +162,8 @@ export function planPersonalClaims(
       const next = rows.get(nextKey), target = inputs.get(nextKey)?.memory;
       if (!next || !target || seen.has(nextKey) || next.ownerId !== row.ownerId ||
           next.decision === 'conflict' || target.ownerId !== current.memory.ownerId ||
-          target.portability !== current.memory.portability || target.originProjectId !== current.memory.originProjectId ||
+          target.portability !== current.memory.portability ||
+          (target.portability === 'project-bound' && target.originProjectId !== current.memory.originProjectId) ||
           target.state === 'candidate') {
         row.decision = 'conflict';
         break;

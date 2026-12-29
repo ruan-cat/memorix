@@ -140,7 +140,8 @@ function buildReturn(input: ReturnInput) {
       const history = (r: ClaimRecord) => r.events.map(v => [v.kind, v.fromState, v.toState]);
       if (claimDigest(history(original)) !== claimDigest(history({ ...row, events })) ||
           original.memory.content !== m.content || original.memory.title !== m.title ||
-          original.memory.portability !== m.portability || original.memory.originProjectId !== m.originProjectId ||
+          original.memory.portability !== m.portability ||
+          (m.portability === 'project-bound' && original.memory.originProjectId !== m.originProjectId) ||
           row.events.length <= original.events.length) throw new Error('Conflicting legacy lifecycle.');
     }
     changes.push({ row, id, supersededBy, original });
@@ -167,7 +168,12 @@ export function restorePersonalCopy(input: ReturnInput, previewDigest: string) {
           insertClaimRecord(store, row, legacyOwner, id, supersededBy);
           continue;
         }
-        store.update({ ...row.memory, ownerId: legacyOwner, id, supersededBy });
+        // Portable aliases may come from different projects. Keep the selected
+        // copy's provenance and prior dates, then append only the verified delta.
+        const next = row.memory;
+        store.update({ ...original.memory, state: next.state, updatedAt: next.updatedAt, supersededBy,
+          qualifiedAt: original.memory.qualifiedAt ?? next.qualifiedAt,
+          approvedAt: original.memory.approvedAt ?? next.approvedAt, archivedAt: next.archivedAt });
         for (const event of row.events.slice(original.events.length)) {
           store.recordEvent({ memoryId: id, kind: event.kind, fromState: event.fromState, toState: event.toState,
             detail: event.detail, createdAt: event.createdAt });
