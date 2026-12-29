@@ -120,6 +120,45 @@ it('exposes personal tools only with an explicit grant across modern and legacy 
     await denied(await call(reader, { ...add, operationId: 'mcp-readonly-01' }));
     await denied(await call(reader, { ...add, operationId: 'mcp-readonly-02' }, readerSession));
 
+    // The writer has personal write access and only project read access.
+    const projectCall = (device: string, args: Record<string, unknown>) =>
+      send(0, device, 'tools/call', { name: 'memorix_operation', arguments: args });
+    const projectWrite = { action: 'store', operationId: 'mcp-project-01', type: 'decision', entityName: 'catalog',
+      title: 'Project-only procedure', narrative: 'Confirm a project change.', topicKey: 'project-only', facts: [], concepts: [] };
+    const lookup = { action: 'lookup', operationId: projectWrite.operationId };
+    await denied(await projectCall(writer, projectWrite));
+    expect(await content(await projectCall(projectOnly, lookup))).toMatchObject({ ok: false, code: 'not_found' });
+    expect(await content(await projectCall(projectOnly, projectWrite))).toMatchObject({ ok: true, replayed: false });
+    await denied(await projectCall(writer, lookup));
+    await denied(await projectCall(writer, projectWrite));
+
+    // An unsupported audience must not be silently coerced into a different write.
+    const refused = async (response: Response) => {
+      expect(response.status).toBe(200);
+      const envelope = await response.json() as {
+        error?: { code: number }; result?: { isError?: boolean; structuredContent?: { ok: boolean } };
+      };
+      if (envelope.error) {
+        expect(envelope.error.code).toBe(-32602);
+        expect(envelope.result).toBeUndefined();
+      } else {
+        expect(envelope.result?.isError).toBe(true);
+        expect(envelope.result?.structuredContent?.ok).not.toBe(true);
+      }
+    };
+    for (const scope of ['project', 'team']) {
+      const operationId = 'unsupported-personal-' + scope;
+      const request = { ...add, operationId, scope, portability: 'project-bound' };
+      await refused(await call(writer, request));
+      await refused(await call(writer, request, writerSession));
+      expect(await content(await call(writer, { action: 'operation', operationId }))).toMatchObject({ ok: false, code: 'not_found' });
+    }
+    for (const visibility of ['team', 'personal']) {
+      const operationId = 'unsupported-project-' + visibility;
+      await refused(await projectCall(projectOnly, { ...projectWrite, visibility, operationId }));
+      expect(await content(await projectCall(projectOnly, { ...lookup, operationId }))).toMatchObject({ ok: false, code: 'not_found' });
+    }
+
     const personalCall = (credential: string, tool: string, args: Record<string, unknown>, session?: string) =>
       send(2, credential, 'tools/call', { name: tool, arguments: args }, session, Boolean(session));
     const preference = await content(await personalCall(writer, 'memorix_long_term', {
