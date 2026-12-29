@@ -77,10 +77,18 @@ function meaning(m: LongTermMemory) {
 
 export function planPersonalClaims(
   records: ClaimRecord[], review: ClaimReview, subjects: ClaimSubject[], previous: ClaimReceipt[] = [],
+  enrolled: LongTermMemory[] = [],
 ) {
   const prior = new Map(previous.map(r => [r.key, r]));
   if (prior.size !== previous.length) throw new Error('Ambiguous import ledger.');
   const retired = new Set(review.excluded);
+  const existing = new Map<string, Set<string>>();
+  for (const memory of enrolled) {
+    const bucket = claimDigest([memory.ownerId, meaning(memory)]);
+    const ids = existing.get(bucket) ?? new Set<string>();
+    ids.add(memory.id);
+    existing.set(bucket, ids);
+  }
   const inputs = new Map<string, ClaimRecord>();
   const rows = new Map<string, ClaimRow>();
   const groups = new Map<string, ClaimRow[]>();
@@ -116,12 +124,18 @@ export function planPersonalClaims(
 
   // Explicit review is required even for exact matches from two devices.
   const approvals = (review.duplicates ?? []).map(set => [...set].sort());
-  for (const group of groups.values()) {
+  for (const [bucket, group] of groups) {
     const members = group.map(r => r.digest).sort();
     const approvalsHere = approvals.filter(set => set.some(d => members.includes(d)));
-    if (group.length === 1 && !approvalsHere.length) continue;
     const saved = group.filter(r => prior.has(r.key));
     const linked = new Set(saved.map(r => prior.get(r.key)!.targetId));
+    // A later device may arrive in its own batch. Require the enrolled
+    // source in the same review before attaching another reference.
+    if ([...(existing.get(bucket) ?? [])].some(id => !linked.has(id))) {
+      for (const row of group) row.decision = 'conflict';
+      continue;
+    }
+    if (group.length === 1 && !approvalsHere.length) continue;
     const approved = approvalsHere.length === 1 && claimDigest(approvalsHere[0]) === claimDigest(members);
     const states = new Set(group.map(r => inputs.get(r.key)!.memory.state));
     if (states.size !== 1 || linked.size > 1 || (!approved && saved.length !== group.length) ||

@@ -47,7 +47,7 @@ const visible = `
     AND EXISTS (SELECT 1 FROM long_term_memory_evidence e
       WHERE e.memoryId=m.id AND e.kind='user' AND e.relation='user-confirmed' AND e.referenceId=m.ownerId)`;
 
-function prepareLedger(db: DatabaseSync): void {
+export function preparePersonalLedger(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS remote_personal_records (
       memory_id TEXT PRIMARY KEY REFERENCES long_term_memories(id) ON DELETE CASCADE,
@@ -102,7 +102,7 @@ function execute(db: DatabaseSync, store: LongTermMemoryStore, grant: RemotePers
   if (request.action === 'capabilities') return { ...ok, action: request.action };
   if (!installed) {
     if (!isMutation(request)) return request.action === 'list' ? { ...ok, action: 'list', memories: [] } : fail('not_found');
-    prepareLedger(db);
+    preparePersonalLedger(db);
   }
   function find(id: string) {
     if (!db.prepare('SELECT m.id ' + visible + ' AND m.id=?').get(...scope, id)) return;
