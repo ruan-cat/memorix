@@ -33,11 +33,13 @@ function readRecord(store: LongTermMemoryStore, source: string, id: string): Cla
 }
 
 /** A source label identifies one library across all its snapshots and paths. */
-export function readClaimSnapshot(db: DatabaseSync, source: string): ClaimRecord[] {
+export function readClaimSnapshot(db: DatabaseSync, source: string, ownerId?: string): ClaimRecord[] {
   requireTransaction(db);
   if (!source.trim()) throw new Error('A stable source is required.');
   return LongTermMemoryStore.withTransaction(db, store => {
-    const rows = db.prepare('SELECT id, factsJson, tagsJson FROM long_term_memories ORDER BY id').all();
+    const query = 'SELECT id, factsJson, tagsJson FROM long_term_memories';
+    const rows = ownerId === undefined ? db.prepare(query + ' ORDER BY id').all() :
+      db.prepare(query + ' WHERE ownerId=? ORDER BY id').all(ownerId);
     return rows.map(row => {
       const entry = readRecord(store, source, String(row.id));
       for (const [column, values] of [['factsJson', entry.memory.facts], ['tagsJson', entry.memory.tags]] as const) {
@@ -69,7 +71,7 @@ function resolveSubjects(registry: DatabaseSync): ClaimSubject[] {
   return [...subjects.values()];
 }
 
-function previous(db: DatabaseSync): ClaimReceipt[] {
+export function readImportReceipts(db: DatabaseSync): ClaimReceipt[] {
   requireTransaction(db);
   const count = db.prepare(`SELECT COUNT(*) n FROM sqlite_master WHERE type='table'
     AND name IN ('remote_personal_batches','remote_personal_sources')`).get()!.n;
@@ -113,7 +115,7 @@ function enrolled(db: DatabaseSync) {
 }
 
 export function previewPersonalImport({ target, registry, records, review }: ClaimInput) {
-  return planPersonalClaims(records, review, resolveSubjects(registry), previous(target), enrolled(target));
+  return planPersonalClaims(records, review, resolveSubjects(registry), readImportReceipts(target), enrolled(target));
 }
 
 function createTables(db: DatabaseSync) {
@@ -130,10 +132,13 @@ function createTables(db: DatabaseSync) {
       source_key TEXT PRIMARY KEY, version TEXT NOT NULL, source_hash TEXT NOT NULL, owner_id TEXT NOT NULL,
       target_id TEXT NOT NULL, target_hash TEXT NOT NULL, batch_id TEXT NOT NULL REFERENCES remote_personal_batches(batch_id)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS remote_personal_source_bindings (
+      source_key TEXT PRIMARY KEY REFERENCES remote_personal_sources(source_key), binding TEXT NOT NULL
+    ) STRICT;
   `);
 }
 
-function writeRecord(store: LongTermMemoryStore, record: ClaimRecord, ownerId: string, id: string, supersededBy?: string) {
+export function insertClaimRecord(store: LongTermMemoryStore, record: ClaimRecord, ownerId: string, id: string, supersededBy?: string) {
   const m = record.memory;
   const { scope, kind, portability, title, content, facts, tags, applicability } = m;
   const request = personalRequest.safeParse({ action: 'add', operationId: id, scope, kind, portability, title,
@@ -160,7 +165,7 @@ export function applyPersonalImport(input: ClaimInput, approval: ClaimApproval) 
   const subject = subjects.find(o => o.accountId === accountId && o.personId === personId);
   if (!subject) throw new Error('No current personal write grant.');
   const { ownerId } = subject;
-  const ledger = previous(db);
+  const ledger = readImportReceipts(db);
   const plan = planPersonalClaims(records, review, subjects, ledger, enrolled(db));
   const selected = plan.rows.filter(row => row.decision !== 'excluded');
   if (!selected.length || selected.some(r => r.decision === 'unclaimed' || r.decision === 'conflict' || r.ownerId !== ownerId)) {
@@ -201,7 +206,7 @@ export function applyPersonalImport(input: ClaimInput, approval: ClaimApproval) 
         const record = sources.get(row.key)!;
         const replacement = record.memory.supersededBy;
         const id = resolve(row.key);
-        writeRecord(store, record, ownerId, id, replacement ? resolve(claimKey(record.source, replacement)) : undefined);
+        insertClaimRecord(store, record, ownerId, id, replacement ? resolve(claimKey(record.source, replacement)) : undefined);
         enroll.run(id, ownerId);
       }
       const links = fresh.map(row => {
@@ -215,7 +220,12 @@ export function applyPersonalImport(input: ClaimInput, approval: ClaimApproval) 
         VALUES (?,?,?,?,'committed',?,?,?)`).run(batchId, ownerId, intent, approval.previewDigest, plan.counts.new, links.length, digest);
       const link = db.prepare(`INSERT INTO remote_personal_sources
         (source_key,version,source_hash,owner_id,target_id,target_hash,batch_id) VALUES (?,?,?,?,?,?,?)`);
-      for (const item of links) link.run(item.key, item.version, item.source, ownerId, item.targetId, item.target, batchId);
+      const bind = db.prepare('INSERT INTO remote_personal_source_bindings (source_key,binding) VALUES (?,?)');
+      for (const item of links) {
+        link.run(item.key, item.version, item.source, ownerId, item.targetId, item.target, batchId);
+        const original = sources.get(item.key)!;
+        bind.run(item.key, claimDigest([original.source, original.memory.ownerId]));
+      }
       return { batchId, replayed: false, created: plan.counts.new, sources: links.length, digest };
     });
     db.exec('RELEASE personal_import');
