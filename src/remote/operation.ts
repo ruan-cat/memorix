@@ -5,6 +5,16 @@ import { validRepositoryPath } from './origin.js';
 
 export const operationIdSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/);
 const key = { operationId: operationIdSchema };
+export const verificationRecipes = {
+  'npm-test': 'npm test', 'npm-build': 'npm run build',
+  'pnpm-test': 'pnpm run test', 'pnpm-build': 'pnpm run build',
+} as const;
+export type VerificationRecipe = keyof typeof verificationRecipes;
+const recipe = z.enum(Object.keys(verificationRecipes) as VerificationRecipe[]);
+// One observation per project and recipe, even across sessions and devices.
+export function captureRequest(recipe: VerificationRecipe) {
+  return { action: 'capture' as const, recipe, operationId: 'hook-verification-v1-' + recipe };
+}
 const id = z.int().positive();
 const text = (max: number) => z.string().min(1).max(max).regex(/^[^\0]+$/);
 const fields = {
@@ -18,13 +28,15 @@ const transition = { ...key, ...check, ids, dryRun: z.boolean().optional() };
 
 // MCP tools require a top-level object. Validate the exact per-action shape on both ends.
 export const operationInput = z.strictObject({
-  ...key, action: z.enum(['store', 'resolve', 'archive', 'lookup']), ...check,
+  ...key, action: z.enum(['store', 'resolve', 'archive', 'lookup', 'capture']), recipe: recipe.optional(), ...check,
   ...z.object(fields).partial().shape, ids: ids.optional(), dryRun: z.boolean().optional(),
 });
 export const operationSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('store'), ...key, ...check, ...fields }),
   z.strictObject({ action: z.enum(['resolve', 'archive']), ...transition }),
   z.strictObject({ action: z.literal('lookup'), ...key }),
+  z.strictObject({ action: z.literal('capture'), ...key, recipe })
+    .refine(input => input.operationId === captureRequest(input.recipe).operationId),
 ]);
 export type RemoteOperation = z.infer<typeof operationSchema>;
 export type Mutation = Exclude<RemoteOperation, { action: 'lookup' }>;
@@ -40,7 +52,7 @@ const change = z.strictObject({
   historyRemoved: z.int().nonnegative(),
 });
 export const receiptSchema = z.strictObject({
-  ...key, action: z.enum(['store', 'resolve', 'archive']), committedAt: z.string().min(1),
+  ...key, action: z.enum(['store', 'resolve', 'archive', 'capture']), committedAt: z.string().min(1),
   changes: z.array(change).min(1).max(100),
   retention: z.strictObject({
     currentBody: z.literal('retained'), topicHistory: z.enum(['bounded', 'cleared-on-transition']),

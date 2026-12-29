@@ -39,7 +39,7 @@ interface Options extends RemoteReadConfig {
 
 const operationTool: Tool = {
   name: 'memorix_operation',
-  description: 'Store, resolve or archive project observations, or look up a committed operation by ID. Reuse the same operationId when retrying.',
+  description: 'Store, resolve or archive project observations, or look up a committed operation by ID. Reuse the same operationId when retrying. Capture is reserved for opted-in verification hooks.',
   inputSchema: z.toJSONSchema(operationInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema'],
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 };

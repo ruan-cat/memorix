@@ -11,7 +11,7 @@ import { acceptsRemoteAliasState } from './aliases.js';
 import { DatabaseSync } from './database.js';
 import { prepareRollbackStore, remoteTransaction, RetryLock, type HttpAttempt } from './lock-wait.js';
 import {
-  operationDigest, operationSchema, receiptSchema,
+  operationDigest, operationSchema, receiptSchema, verificationRecipes,
   type Mutation, type RemoteOperation, type RemoteOperationResult, type RemoteReceipt,
 } from './operation.js';
 import { normalizeRemoteOrigin } from './origin.js';
@@ -34,8 +34,16 @@ function counter(db: DatabaseSync, key: string): number {
 }
 
 function planStore(
-  db: DatabaseSync, projectId: string, input: Extract<Mutation, { action: 'store' }>, now: string,
+  db: DatabaseSync, projectId: string, request: Extract<Mutation, { action: 'store' | 'capture' }>, now: string,
 ): Pending | Failure {
+  // Hook requests never supply free text, a topic, an agent, or an expected version.
+  const input = request.action === 'capture' ? {
+    title: 'Observed verification command: ' + verificationRecipes[request.recipe],
+    narrative: 'Verification command observed with outcome unknown. Command: ' + verificationRecipes[request.recipe],
+    entityName: 'project-verification', type: 'discovery' as const,
+    topicKey: 'hook/verification/v1/' + request.recipe, expectedRevision: 0,
+    facts: [], concepts: [],
+  } : request;
   const { topicKey, title, narrative, entityName, type, facts } = input;
   try { validateTopicKey(topicKey); } catch { return fail('invalid_request'); }
   if (entityName === 'companion' || topicKey.startsWith('companion/v1/') ||
@@ -67,7 +75,9 @@ function planStore(
   return { changed: true, observation: {
     ...prior, id, projectId, topicKey, title, narrative, entityName, type, facts, concepts, filesModified,
     tokens: countTextTokens([title, narrative, ...facts, ...filesModified, ...concepts].join(' ')),
-    hasCausalLanguage: extracted.hasCausalLanguage, source: 'manual', sourceDetail: 'explicit',
+    hasCausalLanguage: extracted.hasCausalLanguage,
+    source: request.action === 'capture' ? 'agent' : 'manual',
+    sourceDetail: request.action === 'capture' ? 'hook' : 'explicit',
     visibility: 'project', status: 'active', createdAt: prior?.createdAt ?? now, updatedAt: now,
     validFrom: prior?.validFrom ?? prior?.createdAt ?? now, revisionCount: revision + 1,
   } };
@@ -149,7 +159,7 @@ function execute(db: DatabaseSync, { accountId, projectId }: Grant, request: Rem
 
   const now = new Date().toISOString();
   let pending: Pending[];
-  if (request.action === 'store') {
+  if (request.action === 'store' || request.action === 'capture') {
     const planned = planStore(db, projectId, request, now);
     if ('code' in planned) return planned;
     pending = [planned];
@@ -172,7 +182,7 @@ function execute(db: DatabaseSync, { accountId, projectId }: Grant, request: Rem
   const receipt = receiptSchema.parse({
     operationId: request.operationId, action: request.action, committedAt: now, changes,
     retention: {
-      currentBody: 'retained', topicHistory: request.action === 'store' ? 'bounded' : 'cleared-on-transition',
+      currentBody: 'retained', topicHistory: request.action === 'store' || request.action === 'capture' ? 'bounded' : 'cleared-on-transition',
       expiresAt: null, remoteRestore: false, physicalDelete: false,
     },
   });

@@ -13,12 +13,13 @@ const envelope = z.object({
 function matches(request: RemoteOperation, receipt: RemoteReceipt): boolean {
   if (request.operationId !== receipt.operationId) return false;
   const { changes, action } = receipt;
-  const status = action === 'store' ? 'active' : action === 'resolve' ? 'resolved' : 'archived';
+  const created = action === 'store' || action === 'capture';
+  const status = created ? 'active' : action === 'resolve' ? 'resolved' : 'archived';
   if (changes.some(row => row.status !== status) || new Set(changes.map(row => row.id)).size !== changes.length ||
-      (action === 'store' && changes.length !== 1)) return false;
+      (created && changes.length !== 1)) return false;
   if (request.action === 'lookup') return true;
   if (request.action !== action) return false;
-  return request.action === 'store' || (!request.dryRun && changes.length === request.ids.length &&
+  return request.action === 'store' || request.action === 'capture' || (!request.dryRun && changes.length === request.ids.length &&
     changes.every((row, i) => row.id === request.ids[i]));
 }
 
@@ -80,7 +81,7 @@ export async function runRemoteWrite(
     return;
   }
   const removed = receipt.changes.reduce((sum, row) => sum + row.historyRemoved, 0);
-  const note = receipt.action === 'store' ? '' :
+  const note = receipt.action === 'store' || receipt.action === 'capture' ? '' :
     ` Current body retained with no scheduled expiry. Removed ${removed} prior snapshot(s). No remote restore or physical deletion.`;
   if (request.action === 'lookup') {
     emitResult(common, text + note, asJson);
