@@ -396,6 +396,11 @@ const main = defineCommand({
 
 async function runConfiguredCli() {
   const argv = process.argv.slice(2);
+  if (argv[0] === 'hook') {
+    const { routeRemoteHook } = await import('./remote-hook-entry.js');
+    if (await routeRemoteHook(argv.slice(1))) return;
+    return runMain(main);
+  }
   if (argv[0] === 'remote-maintain') {
     const { runRemoteMaintain } = await import('./commands/remote-maintain.js');
     return runRemoteMaintain(argv.slice(1));

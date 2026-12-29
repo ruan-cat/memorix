@@ -67,9 +67,11 @@ type HookStdin = NodeJS.ReadableStream & {
  * Unref the stream without closing fd 0, which later synchronous child
  * processes may reuse as their standard input.
  */
-export async function readHookStdin(stdin: HookStdin, timeoutMs: number): Promise<string> {
+export async function readHookStdin(stdin: HookStdin, timeoutMs: number, maxBytes = Infinity): Promise<string> {
   return new Promise<string>((resolve) => {
     const chunks: Buffer[] = [];
+    let size = 0;
+    let complete = false;
     let settled = false;
 
     const finish = () => {
@@ -77,20 +79,24 @@ export async function readHookStdin(stdin: HookStdin, timeoutMs: number): Promis
       settled = true;
       clearTimeout(timer);
       stdin.removeListener('data', onData);
-      stdin.removeListener('end', finish);
+      stdin.removeListener('end', onEnd);
       stdin.removeListener('error', finish);
       stdin.pause?.();
       stdin.unref?.();
-      resolve(Buffer.concat(chunks).toString('utf-8').trim());
+      // With a remote size limit, never interpret a valid prefix as a complete message.
+      resolve(size > maxBytes || (!complete && Number.isFinite(maxBytes)) ? '' : Buffer.concat(chunks).toString('utf-8').trim());
     };
 
+    const onEnd = () => { complete = true; finish(); };
     const onData = (chunk: Buffer | string) => {
-      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+      const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      size += bytes.length;
+      if (size <= maxBytes) chunks.push(bytes);
     };
 
     const timer = setTimeout(finish, timeoutMs);
     stdin.on('data', onData);
-    stdin.on('end', finish);
+    stdin.on('end', onEnd);
     stdin.on('error', finish);
   });
 }

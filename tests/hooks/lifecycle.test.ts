@@ -30,6 +30,22 @@ describe('hook process lifecycle', () => {
     expect(resolveHookStdinTimeoutMs({ MEMORIX_HOOK_STDIN_TIMEOUT_MS: '500' })).toBe(500);
   });
 
+  it('discards oversized or incomplete bounded hook messages without using a valid prefix', async () => {
+    const exact = new PassThrough();
+    const complete = readHookStdin(exact, 1000, 2);
+    exact.end('{}');
+    await expect(complete).resolves.toBe('{}');
+    const over = new PassThrough();
+    const oversized = readHookStdin(over, 1000, 2);
+    over.write('{}');
+    over.end('extra');
+    await expect(oversized).resolves.toBe('');
+    const open = new PassThrough();
+    const incomplete = readHookStdin(open, 30, 1000);
+    open.write('{}');
+    await expect(incomplete).resolves.toBe('');
+  });
+
   it('returns stdin on EOF and does not wait for a producer that already finished', async () => {
     const stdin = new PassThrough();
     const pending = readHookStdin(stdin, 5_000);

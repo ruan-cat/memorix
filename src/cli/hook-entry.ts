@@ -5,6 +5,7 @@ import { resolveCliHeapMb } from './heap.js';
 import { readHookStdin, resolveHookStdinTimeoutMs } from '../hooks/lifecycle.js';
 import { isAntigravityAllowOnlyEvent } from '../hooks/fast-path.js';
 import { tryRunHookViaIpc } from '../hooks/ipc-client.js';
+import { routeRemoteHook } from './remote-hook-entry.js';
 
 const args = process.argv.slice(2);
 function option(name: string): string | undefined {
@@ -23,6 +24,8 @@ if (isAntigravityAllowOnlyEvent(agent, event)) {
   await new Promise<void>((resolve) => process.stdout.write(JSON.stringify({ decision: 'allow' }), () => resolve()));
   process.exit(0);
 }
+
+if (await routeRemoteHook(args)) process.exit(0);
 
 // Fast resident IPC channel: if the local Memorix daemon is listening on its
 // Named Pipe / Unix Domain Socket, dispatch the hook payload in a few ms

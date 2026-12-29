@@ -31,6 +31,7 @@ export default defineConfig([
     entry: {
       'cli/hook': 'src/cli/hook-entry.ts',
       'cli/hook-runtime': 'src/cli/hook-runtime-entry.ts',
+      'cli/remote-hook': 'src/cli/remote-hook.ts',
     },
     format: ['esm'],
     target: 'node20',

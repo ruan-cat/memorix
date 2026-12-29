@@ -49,11 +49,14 @@ export class RemoteAccessDenied extends RemoteCliError {
 }
 
 /** Send one stateless MCP call without interpreting its JSON envelope. */
-export async function postRemoteMcp(profile: RemoteProfile, remote: string, name: string, input: Record<string, unknown>): Promise<unknown> {
+export async function postRemoteMcp(
+  profile: RemoteProfile, remote: string, name: string, input: Record<string, unknown>,
+  signal = AbortSignal.timeout(10_000),
+): Promise<unknown> {
   const origin = normalizeRemoteOrigin(remote);
   if (!origin) throw new Error('Remote reads require a supported Git origin.');
   const response = await fetch(profile.endpoint, {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    method: 'POST', redirect: 'error', signal,
     headers: {
       accept: 'application/json, text/event-stream', 'content-type': 'application/json',
       authorization: 'Bearer ' + profile.credential, 'mcp-project-origin': origin,

@@ -109,6 +109,33 @@ Remote observation reads cover eligible project records only. Omit the audience 
 
 To explicitly return to local mode, replace the JSON with `{ "enabled": false }`. A missing profile also retains the local default. A broken selected profile fails closed. Keep any server process under a separate home with no client profile. Choosing the profile does not copy or migrate memories.
 
+## Optional project hooks
+
+Both `memorix hook` and the standalone `memorix-hook` check the user profile before local hook IPC. Previously the standalone executable could still feed the local daemon while manual commands used a remote profile. With an enabled profile it now skips all local capture, including during an outage. A broken profile also skips local handling. To keep local hooks, use a separate local home without a remote profile or explicitly disable the profile for that home. There is no automatic migration or upload of a previous local hook store.
+
+Test an isolated device profile first. Use a matching CLI and standalone executable from the same build. Old clients can reject the extra profile field. Offer the new action only on a server that supports it. An offline or incompatible remote service never causes manual or local capture. Host execution continues on hook errors. A warning on stderr is a diagnostic, and a continue response does not confirm a write.
+
+```json
+{
+  "enabled": true,
+  "endpoint": "http://127.0.0.1:24677/mcp",
+  "write": true,
+  "hooks": {
+    "origins": ["https://atlas.example.invalid/library/catalog"],
+    "brief": true,
+    "verification": true,
+    "queue": true
+  }
+}
+```
+
+Each option defaults to off. Allow one to eight distinct Git origins. SSH and HTTPS aliases map to the same origin. Run the hook inside the intended checkout. If the host supplies a working directory it must match the process directory. The local Git root and the service grant determine the project. No client brand, actor or session ID is required.
+
+- **Brief.** On `SessionStart`, fetch up to three authorized active project records. Return untrusted reference data in `hookSpecificOutput.additionalContext`. Long records become references. The hook never forwards a user prompt for matching. For personal preferences and exceptions, use the manual task brief with the complete task.
+- **Verification.** With a writer-enabled profile and a project write grant, `PostToolUse` can record the first observation of an exact Bash command. Accepted values are `npm test`, `npm run test`, `npm run build`, `pnpm run test` and `pnpm run build`. Both npm test forms share one label. No flags, shell expressions, tool results, paths, source, prompts or transcripts are captured. The client sends a recipe code and its fixed operation ID. The server records that the command was observed with outcome unknown. It does not execute a command or create a verified claim. Each of four recipes can create one active project observation. The same receipt is returned on replay, even after archival. A conflicting topic is never overwritten.
+- **Queue.** Optional with verification. Up to 16 private markers in `~/.memorix/remote-hook-pending` hold digests scoped to the origin, endpoint, credential and recipe. Reserve before submitting. A permitted session start retries at most one pending recipe, checking its original receipt first. A failed lookup does not authorize resending. A confirmed missing receipt permits a retry. Markers do not follow a rotated credential or a changed endpoint. Reconcile outstanding operations under the original grant before planned rotation. A full or invalid queue blocks further queued submissions. The authorized brief is still attempted.
+- **Limits.** Remote input must reach EOF within one second and fit in 64 KiB. The remote hook deadline is at most four seconds including up to 1.2 seconds for an operation lookup and retry. Tests and diagnostics for the hook protocol cannot establish that a host displayed or used the returned context.
+
 ## Manual CLI writes
 
 This experimental path targets an isolated, prepared SQLite database containing existing projects. Work on a disposable copy. Use the same account, confirmed origin mapping and private transport as for [manual reads](#manual-cli-reads). Keep a separate read-only service if a client needs the earlier configuration.
