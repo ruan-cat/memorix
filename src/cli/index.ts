@@ -249,6 +249,7 @@ const main = defineCommand({
     receipt: () => import('./commands/receipt.js').then(m => m.default),
     serve: () => import('./commands/serve.js').then(m => m.default),
     'serve-http': () => import('./commands/serve-http.js').then(m => m.default),
+    'remote-maintain': () => import('./commands/remote-maintain.js').then(m => m.default),
     status: () => import('./commands/status.js').then(m => m.default),
     sync: () => import('./commands/sync.js').then(m => m.default),
     hook: () => import('./commands/hook.js').then(m => m.default),
@@ -304,7 +305,7 @@ const main = defineCommand({
       'init', 'setup', 'integrate', 'memory', 'context', 'resume', 'explain', 'codegraph', 'checkpoint', 'knowledge', 'reasoning', 'retention', 'formation', 'audit', 'transfer', 'skills', 'identity',
       'session', 'team', 'task', 'message', 'lock', 'handoff', 'poll', 'evidence', 'feedback', 'continuity',
       'receipt',
-      'serve', 'serve-http', 'status', 'sync',
+      'serve', 'serve-http', 'remote-maintain', 'status', 'sync',
       'hook', 'hooks', 'ingest', 'media', 'git-hook', 'git-hook-uninstall',
       'background', 'bg', 'bs', 'doctor', 'repair', 'dashboard', 'cleanup', 'purge', 'uninstall', 'orchestrate'];
     if (firstArg && knownSubs.includes(firstArg)) return;
@@ -395,6 +396,10 @@ const main = defineCommand({
 
 async function runConfiguredCli() {
   const argv = process.argv.slice(2);
+  if (argv[0] === 'remote-maintain') {
+    const { runRemoteMaintain } = await import('./commands/remote-maintain.js');
+    return runRemoteMaintain(argv.slice(1));
+  }
   if (argv[0] === 'help' || argv[0] === '--help' || argv[0] === '-h') return runMain(main);
   const profile = readRemoteProfile(effectiveHomeDirectory());
   if (!profile && argv[0] === 'memory' &&
