@@ -51,13 +51,27 @@ function role(before: string, after: string) {
 
 const quoted = /["“”「」\x60]/u;
 const valueQuestions = ['多少', '多久', '几秒', '几天', '几分钟', '多长', '何时', '什么时候'];
-const corrections = ['改主意了', '说错了', '改口', '更正'];
+const corrections = ['改主意', '说错', '说反', '说岔', '找错', '口误', '改口', '更正', '收回这个问题'];
 const separators = /[,;。!?]/u;
 // Positional words are meaningful only inside a known two-item list.
-const ordinal = /[前后](?:者|面那个)|(?:前一|后一|第一|第二|头一)[个项条单张份台组]|(?:前面|后面|最先|最后|先|后)(?:提|说|列)(?:到)?的那个/gu;
+const ordinal = /[左右]边|[前后]者|(?:[前后]面的?[那这]|前一|后一|第一|第二|头一)[个项条单张份台组位]|(?:前面|后面|最先|最后|先|后)(?:提|说|列)(?:到)?的那一?个/gu;
 
-function ordinalSide(word: string): number {
-  return ['后', '最后', '第二'].some(prefix => word.startsWith(prefix)) ? 1 : 0;
+// Resolve the list's coordinate system first. Left/right have no implicit
+// meaning in a text query. Two explicit assignments must be complementary.
+function listOrder(prefix: string, joiner: string, suffix: string) {
+  const stated = (['再', '后'].includes(joiner[0]) && ['提', '说', '列', '看'].includes(joiner.slice(1)) &&
+    prefix.includes('先')) || ['、', '和', '与', '跟', '及', '对比'].includes(joiner);
+  if (stated) {
+    const left = prefix.includes('左往右') ? 0 : prefix.includes('右往左') ? 1 : undefined;
+    return { first: 0, left };
+  }
+  for (const [a, b] of [['在前', '在后'], ['排前面', '排后面'], ['排第一', '排第二'],
+    ['放左边', '放右边'], ['在左边', '在右边']]) {
+    const slot = joiner === a ? 0 : joiner === b ? 1 : undefined;
+    if (slot === undefined || !suffix.startsWith(slot === 0 ? b : a)) continue;
+    return a.endsWith('左边') ? { first: 0, left: slot } : { first: slot, left: undefined };
+  }
+  return undefined;
 }
 
 function correctsRequest(text: string): boolean {
@@ -67,8 +81,30 @@ function correctsRequest(text: string): boolean {
 }
 
 function redirects(before: string): boolean {
-  return (modifiedAction(before, ['改', '换']) || before.endsWith('换成')) &&
+  return (modifiedAction(before, ['改', '换']) || before.endsWith('换成') || before.endsWith('改成')) &&
     !contains(before, [...negatives, '为什么', '怎么']);
+}
+
+// A pause keeps the first request live. A retraction waits for an explicit
+// replacement. A cancellation or a second retraction leaves no safe binding.
+type Revision = 'initial' | 'paused' | 'withdrawn' | 'replaced' | 'uncertain';
+
+function advanceRevision(state: Revision, clause: string, hasTarget: boolean): Revision {
+  if (state === 'uncertain') return state;
+  if (contains(clause, ['别改', '不要改', '不改了', '改回', '撤回'])) return 'uncertain';
+  const correction = correctsRequest(clause) || redirects(clause);
+  if (state === 'replaced') return correction ? 'uncertain' : state;
+  if (correction) return hasTarget ? 'replaced' : 'withdrawn';
+  if (!hasTarget) {
+    if (state === 'initial' && contains(clause, ['等下', '等等', '等一下', '稍等'])) return 'paused';
+    return state;
+  }
+  const explicit = contains(clause, ['实际', '其实', '现在', '真正', '问的是', '查的是']);
+  const request = contains(clause, [...actions, '要', '想知道']);
+  if (state === 'withdrawn' || (explicit && request && (state === 'paused' || clause.includes('不过')))) {
+    return 'replaced';
+  }
+  return 'initial';
 }
 // Bind ordinal references to a coordinated list in mention order. Each
 // reference must identify a distinct side; a comparison still needs both.
@@ -76,37 +112,54 @@ function selectFromList(text: string, matches: RegExpMatchArray[]): string | und
   const [left, right] = matches;
   const end = right.index! + right[0].length;
   const joiner = text.slice(left.index! + left[0].length, right.index!).replace(/[,;\s]/g, '');
-  const ordered = (['再提', '再说', '再列'].includes(joiner) && text.slice(0, left.index).includes('先')) ||
-    (joiner === '在前' && text.slice(end).trimStart().startsWith('在后'));
-  if (!ordered && !['、', '和', '与', '跟', '及'].includes(joiner)) return;
+  const order = listOrder(text.slice(0, left.index), joiner, text.slice(end).trimStart());
+  if (!order) return;
   // The first ordinal may immediately follow the list or start a later clause.
   const tail = text.slice(end);
-  const refStart = tail.search(ordinal);
-  if (refStart < 0) return;
   const boundary = tail.search(separators);
+  // Position assignments attached to the second ID belong to the list.
+  const refStart = order.left !== undefined && boundary >= 0 ? boundary : tail.search(ordinal);
+  if (refStart < 0) return;
   // "A 和 B 的第一个版本" counts versions, not the listed subjects.
   if ((boundary < 0 || refStart < boundary) && !['中', '里', '里面'].includes(tail.slice(0, refStart).trim())) return;
   const offset = end + (boundary < 0 ? refStart : Math.min(refStart, boundary));
-  const list = text.slice(0, offset);
+  // "分别是 A 和 B" introduces a list; "A 和 B 分别多久" asks for both.
+  const list = text.slice(0, left.index).replace(/分别是\s*$/u, '') +
+    (joiner === '对比' ? text.slice(end, offset) : text.slice(left.index, offset));
   if (/[.-]/.test(list) || contains(list, [...dependencies, ...negatives, ...omissions])) return;
-  const parts = text.slice(offset).split(separators).map(s => s.trim()).filter(Boolean);
-  if (!parts.length || parts.length > 2) return;
+  const parts = text.slice(offset).split(separators).map(s => s.trim())
+    .filter(part => part && !['按这个顺序', '按顺序', '按上述顺序', '我改一下主意'].includes(part) &&
+      !(part.endsWith('放一起') && !contains(part, [...negatives, ...valueQuestions])));
+  if (!parts.length || parts.length > 3) return;
 
   const roles = new Map<number, ReturnType<typeof role>>();
-  for (const part of parts) {
+  for (const [i, part] of parts.entries()) {
     const refs = [...part.matchAll(ordinal)];
+    if (i === parts.length - 1 && refs.length === 0 && roles.size === 1) {
+      // A value question can complete the preceding, explicitly bound topic.
+      const [side, intent] = [...roles][0];
+      if ((intent === 'focus' || intent === 'subject') && contains(part, valueQuestions) &&
+          !contains(part, [...dependencies, ...negatives, '另', '也', '都', '哪个', '那个'])) return matches[side][0];
+    }
     if (refs.length !== 1) return;
     const [ref] = refs;
-    const side = ordinalSide(ref[0]);
-    const before = part.slice(0, ref.index).trim();
+    const spatial = ref[0] === '左边' || ref[0] === '右边';
+    const origin = spatial ? order.left : order.first;
+    if (origin === undefined) return;
+    const second = ['后', '最后', '第二', '右'].some(prefix => ref[0].startsWith(prefix));
+    const side = second ? 1 - origin : origin;
+    const before = part.slice(0, ref.index).trim().replace(/^它们里面/u, '');
     const after = part.slice(ref.index! + ref[0].length).trim();
-    if (roles.has(side) || contains(before + after, [...dependencies, '它', '也', '都', '为什么', '另一个', '哪个'])) return;
+    if (roles.has(side) || contains(before + after, [...dependencies, '它', '也', '都', '为什么', '另一个', '哪个', '哪一个'])) return;
+    const replace = roles.size === 1 && redirects(before);
+    if (replace) roles.clear();
     const intent = after === '不用' ? 'excluded' : role(before, after);
     if (intent === 'ambiguous' || (intent === 'excluded' && text.includes(part + '?'))) return;
     if (parts.length === 1 && intent === 'subject' &&
         !contains(before + after, [...negatives, '先', '再']) &&
-        (contains(after, valueQuestions) || after.endsWith('呢') || contains(before, actions))) return matches[side][0];
-    roles.set(side, intent);
+        (contains(after, valueQuestions) || after.endsWith('呢') || contains(before, actions) ||
+         before.endsWith('我要') || (after.endsWith('吗') && contains(after, actions)))) return matches[side][0];
+    roles.set(side, replace && intent === 'subject' ? 'focus' : intent);
   }
   for (const [side, intent] of roles) {
     const other = roles.get(1 - side);
@@ -165,27 +218,50 @@ export function requiredNumericIdentifiers(query: string, ids: string[]): string
   // "还是" between alternatives is ambiguous. An imperative ending in 吧
   // can instead revise the preceding request.
   const clauses = text.split(separators).map(s => s.trim()).filter(Boolean);
-  const revised = clauses.map((c, i) => i > 0 && c.endsWith('吧') && c.includes(operands[1][0]) &&
-    actions.some(verb => c.startsWith('还是' + verb)) ? '改' + c.slice(2) : c);
-  if (clauses.length < 2 || contains(revised.join(','), dependencies) || requestsNumericPair(text, ids)) return ids;
+  const revised = clauses.map((clause, i) => {
+    if (!i || !clause.endsWith('吧') || !clause.includes(operands[1][0])) return clause;
+    const c = clause.replace(/^[嗯哎呃\s]+/u, '');
+    if (!c.startsWith('还是')) return clause;
+    const rest = c.slice(2);
+    if (rest.startsWith('换成')) return rest;
+    return actions.some(verb => rest.startsWith(verb)) ? '改' + rest : clause;
+  });
+  // "原先要问 A" describes an earlier request. Preserve "原先" elsewhere
+  // because it may refer to historical facts needed alongside the new ones.
+  const context = revised.map((c, i) => i === 0 && contains(c, ['要问', '想问', '想查', '找'])
+    ? c.replace('原先', '').replace('原来', '') : c);
+  if (clauses.length < 2 || contains(context.join(','), dependencies) || requestsNumericPair(text, ids)) return ids;
 
   const mentions: { id: string; role: ReturnType<typeof role> }[] = [];
   let needsFocus = false;
-  let corrected = false;
+  let revision: Revision = 'initial';
   for (const clause of revised) {
     const matches = [...clause.matchAll(/[a-z0-9_]+/g)].filter(m => ids.includes(m[0]));
     if (!matches.length) {
-      if (mentions.length === 1 && correctsRequest(clause)) corrected = true;
+      if (mentions.length) {
+        revision = advanceRevision(revision, clause, false);
+        if (revision === 'uncertain') return ids;
+      }
       // Bind an adjacent continuation only to an unambiguous antecedent.
       // After two mentions a trailing question needs explicit focus.
       const last = mentions.at(-1);
-      if (mentions.length === 1 && last?.role === 'subject' && clause.endsWith('它') &&
-          role(clause.slice(0, -1), '') === 'excluded') {
+      if (mentions.length === 1 && last?.role === 'resolved' && clause === '那个') continue;
+      if (mentions.length === 1 && last?.role === 'subject' && omissions.includes(clause.replace(/^先/u, ''))) {
         last.role = 'excluded';
         continue;
       }
-      if (corrected && last?.role === 'focus' && clause.includes('这个') &&
-          !contains(clause, [...negatives, '它', '那个'])) continue;
+      const pronoun = ['它', '这个'].find(word => clause.endsWith(word));
+      if (mentions.length === 1 && last?.role === 'subject' && pronoun &&
+          role(clause.slice(0, -pronoun.length), '') === 'excluded') {
+        last.role = 'excluded';
+        continue;
+      }
+      if (mentions.length === 2 && !clause.startsWith('它') &&
+          clause.match(/它|这个/gu)?.length === 1 &&
+          !contains(clause, [...negatives, ...omissions, '那个', '另', '都', '也'])) {
+        needsFocus = true;
+        continue;
+      }
       // A resolved topic can license an omitted subject in the next clause.
       // With two live subjects a bare "不用查" remains ambiguous.
       if (last?.role === 'resolved' && role('', clause) === 'excluded') {
@@ -215,21 +291,30 @@ export function requiredNumericIdentifiers(query: string, ids: string[]): string
     if (/[.-]$/.test(before) || /^[.-]/.test(after) || clause.includes('它') ||
         ['这个', '那个'].some(cue => (before.includes(cue) && !before.endsWith(cue)) ||
           (after.includes(cue) && !(intent === 'excluded' && after.startsWith(cue))))) return ids;
-    const redirect = redirects(before);
-    if (mentions.length === 1 && (correctsRequest(before) || redirect)) corrected = true;
+    if (mentions.length === 1) {
+      if (mentions[0].role === 'resolved' && contains(before, ['其实', '想知道', '要问'])) revision = 'withdrawn';
+      revision = advanceRevision(revision, before, true);
+    }
     // A question about switching, or a rejected replacement, does not
     // reinstate the original subject or establish a new one.
-    if (corrected && (intent === 'excluded' || after.endsWith('吗') || contains(after, ['原因', '理由']))) return ids;
-    const replacement = corrected && intent === 'subject' &&
-      (redirect || contains(before, actions) || before === '是' || contains(after, valueQuestions) || after.endsWith('呢'));
-    mentions.push({ id: match[0], role: replacement ? 'focus' : intent });
+    if (revision === 'uncertain') return ids;
+    if (revision === 'replaced') {
+      if (intent === 'excluded' || intent === 'resolved' || after.endsWith('吗') ||
+          contains(after, ['原因', '理由', '之后', '以后'])) return ids;
+      // A correction followed by a statement is not itself a new question.
+      const request = redirects(before) || contains(before, [...actions, '要', '是', '想知道']) ||
+        contains(after, valueQuestions) || after.endsWith('呢') || ['', '的', '吧'].includes(after);
+      if (!request) return ids;
+    }
+    mentions.push({ id: match[0], role: intent });
   }
   if (mentions.length !== 2 || mentions[0].id === mentions[1].id ||
       mentions.some(m => m.role === 'ambiguous')) return ids;
 
+  if (revision === 'withdrawn') return ids;
+  if (revision === 'replaced') return [mentions[1].id];
   const focus = mentions.find(m => m.role === 'focus');
-  if (focus && (mentions.some(m => m.role === 'resolved') ||
-      (focus === mentions[1] && corrected))) return [focus.id];
+  if (focus && mentions.some(m => m.role === 'resolved')) return [focus.id];
   if (needsFocus && !focus) return ids;
   if (mentions.filter(m => m.role === 'excluded').length !== 1) return ids;
   const subject = focus ?? mentions.find(m => m.role === 'subject');

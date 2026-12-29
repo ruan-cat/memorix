@@ -235,6 +235,10 @@ describe('explicit exact observation title', () => {
     expect(await lookup('只问 task38，task49 是多久不重要')).toEqual([]);
     expect(await lookup('task38 和 task49 的重试间隔，只查前者')).toMatchObject([{ id: 1 }]);
     expect(await lookup('task49、task38 中前者要等几秒？')).toMatchObject([{ id: 2 }]);
+    expect(await lookup('先看 task49，再看 task38，后面那个呢，重试隔多久？')).toMatchObject([{ id: 1 }]);
+    expect(await lookup('查 task38，先等等，实际要 task49 的重试间隔')).toMatchObject([{ id: 2 }]);
+    expect(await lookup('查 task38，哦说反了，要 task50 的')).toEqual([]);
+    expect(await lookup('task38 和 task49，它多久重试？')).toEqual([]);
     expect(await lookup('先说 task38 再说 task49，后者的间隔呢？')).toMatchObject([{ id: 2 }]);
     expect(await lookup('task49，哦不，task38 的间隔是多少？')).toMatchObject([{ id: 1 }]);
     expect((await lookup('task38 与 task49 各等几秒？')).map(h => h.id).sort()).toEqual([1, 2]);
