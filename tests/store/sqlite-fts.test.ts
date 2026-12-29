@@ -49,6 +49,8 @@ describe('SQLite persistent lexical index', () => {
     })).map(hit => hit.observation.id);
 
     expect(await find('先别看 site22，我想知道 site31 的图片上传限制')).toEqual([2]);
+    expect(await find('图片上传限制只查 site31，site22 的记录先排除')).toEqual([2]);
+    expect(await find('只查 site31，site22 的记录不用查吗？')).toEqual([]);
     expect(await find('先别看 site22，我想知道 site32 的图片上传限制')).toEqual([]);
     expect(await find('site22 迁到 site31 后上传限制有何变化？')).toEqual([]);
     const comparison = '先别看 site22，我想知道 site31 是否与前者相同';

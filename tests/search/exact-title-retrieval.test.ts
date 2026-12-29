@@ -177,6 +177,14 @@ describe('explicit exact observation title', () => {
         return result.entries.map(entry => entry.id);
       };
       expect(await lookup('我问的不是 APP_17，是 APP_23 的登录策略')).toEqual([2]);
+      expect(await lookup('我想查 APP_23 的登录策略，不是 APP_17')).toEqual([2]);
+      const attached = await compactSearch({
+        query: 'APP_17先略过。APP_23多久更新一次？', projectId, reader, limit: 5, quality, trackAccess: false,
+      }, 'cli');
+      expect(attached.entries.map(entry => entry.id)).toEqual([2]);
+      expect(attached.entries[0].matchedFields).toContain('title');
+      expect(await lookup('只查 APP_23，APP_17 的不用查，它的登录策略呢？')).toEqual([2]);
+      expect(await lookup('只查 APP_23，为什么不查 APP_17？')).toEqual([]);
       expect(await lookup('我问的不是 APP_17，是 APP_24 的登录策略')).toEqual([]);
       expect(await lookup('APP_17 和 APP_23 的登录策略有什么差异？')).toEqual([]);
       expect(await lookup('先别看 APP_17，我想知道 APP_23 和它相比怎样？')).toEqual([]);

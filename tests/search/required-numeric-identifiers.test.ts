@@ -3,6 +3,88 @@ import { requiredNumericIdentifiers } from '../../src/search/required-numeric-id
 
 describe('numeric identifiers in Chinese corrections', () => {
   it.each([
+    ['先不查 CACHE_19 这个服务，查 CACHE_27 的日志', 'cache_27'],
+    ['只看 CACHE_19，CACHE_27 那个不用查', 'cache_19'],
+    ['不用查 CACHE_19。请核对 CACHE_27 的过期时间。', 'cache_27'],
+    ['CACHE_19 先略过，麻烦给我 CACHE_27 的最近记录。', 'cache_27'],
+    ['我关心 CACHE_19 的时间。另一个 CACHE_27，它就略过吧。', 'cache_19'],
+    ['想确认 CACHE_19，那个 CACHE_27 暂时不用看', 'cache_19'],
+    ['CACHE_19 的状态呢，就它，CACHE_27 先不查了', 'cache_19'],
+    ['CACHE_19 的状态不用告诉我，查 CACHE_27 的过期时间', 'cache_27'],
+    ['CACHE_19 多久刷新？只查它，先别管 CACHE_27', 'cache_19'],
+    ['CACHE_19 的缓存呢？就查这个，CACHE_27 不需要了', 'cache_19'],
+    ['告诉我 CACHE_19 的情况，把 CACHE_27 排除掉', 'cache_19'],
+    ['我想知道 CACHE_19 的有效期，另外那个 CACHE_27 先不看', 'cache_19'],
+    ['先排除 CACHE_19，CACHE_27 最后一次更新是几点？', 'cache_27'],
+    ['不用查 CACHE_19，只说 CACHE_27 的缓存来源', 'cache_27'],
+    ['缓存记录里，先别看 CACHE_19，只说说 CACHE_27 有没有异常？', 'cache_27'],
+    ['只查 CACHE_27，CACHE_19 的记录先排除，它的默认值呢？', 'cache_27'],
+    ['帮我查 CACHE_19，哦说错了，只看 CACHE_27 的记录。', 'cache_27'],
+    ['把 CACHE_19 排除在外，CACHE_27 上次更新了什么？', 'cache_27'],
+    ['我想问 CACHE_19，不是 CACHE_27', 'cache_19'],
+    ['只看 CACHE_19 的超时；不用查 CACHE_27', 'cache_19'],
+    ['CACHE_19 的情况已经清楚了，单看 CACHE_27，它为什么会失效？', 'cache_27'],
+  ])('binds the focus to its mention in %s', (query, wanted) => {
+    const ids = ['cache_19', 'cache_27'];
+    expect(requiredNumericIdentifiers(query, ids)).toEqual([wanted]);
+    expect(requiredNumericIdentifiers(query, [...ids].reverse())).toEqual([wanted]);
+  });
+
+  it.each([
+    '不要把 CACHE_19 略过，查 CACHE_27 也要带上它',
+    '别把 CACHE_19 排除在外，CACHE_27 也要看',
+    '不能把 CACHE_19 忽略，查 CACHE_27 的同时也需要第一项',
+    '别把 CACHE_19 的过期时间排除掉，查 CACHE_27',
+    '不查 CACHE_19，CACHE_27 这个能替换它吗？',
+    '并不是不查 CACHE_19，也要问 CACHE_27',
+    '我不得不查 CACHE_19，查 CACHE_27 的结果也给我',
+    '只查 CACHE_19，CACHE_27 能不能不查？',
+    '我先不查 CACHE_19，难道不查 CACHE_27 吗？',
+    '不查 CACHE_19 的话，查 CACHE_27 会错吗？',
+    '假设不看 CACHE_19，查 CACHE_27 足够吗？',
+    'CACHE_19 和它关联吗，先排除 CACHE_27',
+    'CACHE_19 先别查，那个能取代 CACHE_27 吗？',
+    '我不关心 CACHE_19 吗？那 CACHE_27 呢？',
+    '别忽略 CACHE_19，查 CACHE_27',
+    '假如不查 CACHE_19，查 CACHE_27 会怎样？',
+    '只看 CACHE_19，CACHE_27 不需要刷新吗？',
+    '不查 CACHE_19，CACHE_27 能代替这个吗？',
+    '看 CACHE_19，CACHE_27 不用查询缓存就能启动',
+    'CACHE_19 先不要排除，查 CACHE_27 的状态',
+    '先不查 CACHE_19，CACHE_27 比它好吗？',
+    '只查 CACHE_19，不查 CACHE_27，它能代替它吗？',
+    '只看 CACHE_19 和 CACHE_27',
+    '只看 CACHE_19，不是 CACHE_27 吗？',
+    '别查 CACHE_19，也不要查 CACHE_27',
+    '只看 CACHE_19，它跟 CACHE_27 谁快？',
+    '只看 CACHE_19，CACHE_27 也要查',
+    '只查 CACHE_19，CACHE_27 的记录不用查吗？',
+    '只查 CACHE_19，为什么不查 CACHE_27？',
+    '我问的不是 CACHE_19，是 CACHE_27 吗？',
+    '先别看 CACHE_19，CACHE_27 和它有什么关系？',
+    '只看 CACHE_19，别看 CACHE_27，它们哪个更快？',
+    '只看 CACHE_19，CACHE_27 能替换它吗？',
+    '不是说 CACHE_19 不能用，CACHE_27 呢？',
+    '我只想问 CACHE_19，CACHE_27 的缓存也过期了吗？',
+    '只看 CACHE_19，CACHE_27 也不是不能用',
+    '不要排除 CACHE_19，查 CACHE_27 的状态',
+    '我不问 CACHE_19，CACHE_27 能否替代它？',
+    'CACHE_19 不是 CACHE_27 的前置条件吗？',
+    '只查 CACHE_19，还是只查 CACHE_27？',
+    '只看 CACHE_19，和 CACHE_27 相比谁更慢？',
+    '不查 CACHE_19，CACHE_27 能接替前者吗？',
+    '别看 CACHE_19，CACHE_27 与其超时相差多少？',
+    '先别看 CACHE_19，它跟 CACHE_27 的差距呢？',
+    '我问的不是 CACHE_19，是 CACHE_27；CACHE_19 也要',
+    '“只查 CACHE_19，不查 CACHE_27”这句说明的出处？',
+    '先排除 CACHE_19，CACHE_27-preview 的超时呢？',
+    '先排除 CACHE_19，CACHE_27.1 的超时呢？',
+  ])('keeps ambiguous or dependent mentions in %s', query => {
+    const ids = ['cache_19', 'cache_27'];
+    expect(requiredNumericIdentifiers(query, ids)).toEqual(ids);
+  });
+
+  it.each([
     '我问的不是 APP_17，是 APP_23 的登录策略',
     '我问的不是ＡＰＰ＿１７,而是APP_23的登录策略',
     '先别看 APP_17，我想知道 APP_23 的登录策略',

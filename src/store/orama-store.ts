@@ -107,7 +107,7 @@ function numericIdentifierTerms(query: string): string[] {
       identifiers.push(`${tokens[index]}${tokens[index + 1]}`);
     }
   }
-  return requiredNumericIdentifiers(query, [...new Set(identifiers)]);
+  return [...new Set(identifiers)];
 }
 
 function documentMatchesNumericIdentifiers(doc: MemorixDocument, identifiers: string[]): boolean {
@@ -1699,7 +1699,8 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
   let omittedByValidity = 0;
 
   // Build intermediate results with rawTime for temporal filtering
-  const numericTerms = numericIdentifierTerms(originalQuery ?? '');
+  const mentionedTerms = numericIdentifierTerms(originalQuery ?? '');
+  const numericTerms = requiredNumericIdentifiers(originalQuery ?? '', mentionedTerms);
   const readableHits = (hits: typeof results.hits) => hits
     // Always post-filter by projectIds. Vector/hybrid search can leak hits even when
     // the `where` clause is present, so this keeps project isolation deterministic.
@@ -2197,7 +2198,11 @@ export async function searchObservationsDetailed(options: SearchOptions): Promis
       ];
       for (const [name, value] of fields) {
         const valueLower = value.toLowerCase();
-        if (valueLower === sentenceLiteral || queryTokens.some(t => valueLower.includes(t))) fieldHits.push(name);
+        // A corrected ID can touch Chinese text on both sides. Give credit
+        // only for the retained whole token, never a prefix such as APP_230.
+        const hasSubject = numericTerms.length < mentionedTerms.length &&
+          numericIdentifierTerms(value).includes(numericTerms[0]);
+        if (hasSubject || valueLower === sentenceLiteral || queryTokens.some(t => valueLower.includes(t))) fieldHits.push(name);
       }
       const reasons = labelMatchReasons(fieldHits, mode);
 
