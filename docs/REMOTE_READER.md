@@ -113,7 +113,7 @@ To explicitly return to local mode, replace the JSON with `{ "enabled": false }`
 
 This experimental path targets an isolated, prepared SQLite database containing existing projects. Work on a disposable copy. Use the same account, confirmed origin mapping and private transport as for [manual reads](#manual-cli-reads). Keep a separate read-only service if a client needs the earlier configuration.
 
-1. Set the two server directories described under [HTTP MCP](#optional-http-mcp-mode). Give the service write access to the standalone memory database and its directory. Use SQLite DELETE journal mode. Keep the live access directory mounted read-only. Leave other Memorix processes and maintenance workers off this copy. Start `memorix serve-http --remote-read-write --host 127.0.0.1 --port 3211` in a separate home. The two remote server flags are mutually exclusive. The writer checks the snapshot and lets SQLite recover an interrupted transaction before accepting requests. It refuses WAL files and does not migrate databases.
+1. Set the two server directories described under [HTTP MCP](#optional-http-mcp-mode). Give the service write access to the standalone memory database and its directory. Use SQLite DELETE journal mode. Keep the live access directory mounted read-only. Keep general workers off this copy. For operator-controlled processing see [bounded project maintenance](#run-bounded-project-maintenance). Start `memorix serve-http --remote-read-write --host 127.0.0.1 --port 3211` in a separate home. The two remote server flags are mutually exclusive. The writer checks the snapshot and lets SQLite recover an interrupted transaction before accepting requests. It refuses WAL files and does not migrate databases.
 2. An operator grants writes to a subset of the device's read origins. Use `grantRemoteDevice(accessDir, { ...device, origins: [origin], writeOrigins: [origin] })` in the [issuance procedure](#local-administration). Deliver the new credential privately. Issuing a replacement rotates the credential and replaces the entire allowlist. Omitting `writeOrigins` leaves the device read-only.
 3. Install the device key as for reads. Opt in with the following user-level `~/.memorix/remote.json` on the client. A writer-enabled profile can still use the read commands. Keep the original two-field profile for older read-only CLIs, which reject the new field.
 
@@ -187,7 +187,31 @@ GROUP BY kind, status
 ORDER BY kind, status;
 ```
 
-Keep other workers off the live writer database. Deleting pending rows discards unfinished work. Deleting receipts breaks idempotent retries.
+Keep the local control plane and general maintenance workers off this database. Deleting pending rows discards unfinished work. Deleting receipts breaks idempotent retries.
+
+### Run bounded project maintenance
+
+The optional `remote-maintain` command is for the operator of a prepared standalone server. It runs in a separate process. It never starts from a client request, a hook, a restart of the listener or a device grant. Use the same two absolute directories as the listener. Mount the access registry read-only. Anyone able to open the data directory as the service user already has database access. Keep both directories private.
+
+First inspect a registered project. Use the exact server account, historical project ID and Git origin registered for the project. The local administrator does not supply a device secret or Agent identity.
+
+```sh
+memorix remote-maintain --account-id alice --project-id library/catalog --origin https://atlas.example.invalid/library/catalog.git
+```
+
+Without `--apply`, the command only reports counters. Check the current backup, free space, pending work and database size. Run one explicit batch to verify the results before starting a watch. These example limits are for a disposable test instance.
+
+```sh
+memorix remote-maintain --account-id alice --project-id library/catalog --origin https://atlas.example.invalid/library/catalog.git --apply --limit 8 --budget-ms 40
+memorix remote-maintain --account-id alice --project-id library/catalog --origin https://atlas.example.invalid/library/catalog.git --apply --watch --limit 32 --budget-ms 60 --interval-ms 1000 --min-free-mib 512 --max-database-mib 1024 --retain-completed 128
+```
+
+- Only `observation-project` and `claim-derive` are eligible. The worker can use existing code metadata and does not scan a checkout. Each projection, its follow-up requests and acknowledgement use the same transaction. A crash rolls that unit back. A competing writer makes the worker yield. Unexpired leases, other projects and other kinds are left alone.
+- Knowledge compilation, lint and workflow indexing may remain queued. No model, embedding, vector backfill, repository refresh or personal job is run. A successful operation receipt does not guarantee a completed projection.
+- The default batch admits at most 8 jobs within a 40 ms scheduling window. This is a limit on starting another job. A single synchronous job, reporting and storage latency can extend elapsed time. Use an external CPU, memory and I/O quota for hard resource bounds. A watch repeats in the current process, emits newline-delimited JSON on activity, state changes or heartbeat, and exits on SIGINT or SIGTERM. Stop the watch before copying or switching stores.
+- By default, completed jobs are retained. `--retain-completed N` keeps recent completions within the two selected kinds combined. Zero requests removal of every eligible completion. A batch deletes at most `--limit` completions, so a large old history takes multiple batches to converge. This does not expire failed jobs, observations, revisions, grants or operation receipts. It cannot restore removed job diagnostics.
+- The default free-space floor is 512 MiB and the default database threshold is 1,024 MiB. The worker pauses at the threshold. It does not cap foreground writes, rewrite the file, run VACUUM or enforce a provider spending limit. Keep room for rollback journals. Compare `databaseBytes` and `reusableBytes`. Reusable pages do not necessarily reduce the file length.
+- Inspect `outstanding`, `oldestMs`, `failedTotal`, `other`, `processed`, `pruned` and `failed`. An attempted job that needs retry counts in the batch failure count. A single batch exits nonzero on contention, pressure or a failed attempt. A watch backs off on `busy`, `disk` or `size`. A bad binding or an unexpected database error stops it. Recheck project registration, aliases, storage and the queue before resuming.
 
 ## Remote business sessions
 
