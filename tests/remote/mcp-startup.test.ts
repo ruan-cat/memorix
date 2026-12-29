@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { parseArgs } from 'citty';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import serveHttp from '../../src/cli/commands/serve-http.js';
 import { startRemoteMcp } from '../../src/remote/mcp-listener.js';
@@ -80,6 +81,28 @@ it.each([{}, { 'remote-read-only': true }, { 'remote-read-write': true }])('requ
   await expect(startRemoteMcp({ ...options, allowPersonalContext: true })).rejects.toThrow(/requires personal access/);
 });
 
+it.each([{}, { 'remote-read-only': true }])('requires explicit remote writes for stateful writes: %o', async mode => {
+  await expect(serveHttp.run!({
+    args: { _: [], ...mode, 'remote-stateful-writes': true }, rawArgs: [], cmd: serveHttp,
+  } as any)).rejects.toThrow(/requires --remote-read-write/);
+  await expect(startRemoteMcp({ ...options, allowStatefulWrites: true })).rejects.toThrow(/require remote writes/);
+});
+
+it('keeps stateful writes opt-in when parsing command line switches', async () => {
+  const parse = (xs: string[]) => parseArgs(xs, serveHttp.args as any);
+  for (const input of [[], ['--remote-stateful-writes=false'], ['--no-remote-stateful-writes'],
+    ['--remote-stateful-writes', '--no-remote-stateful-writes']]) {
+    expect(parse(input)['remote-stateful-writes']).toBe(false);
+  }
+  expect(parse(['--remote-stateful-writes'])['remote-stateful-writes']).toBe(true);
+  for (const flags of [['--remote-stateful-writes=no'], ['--remote-stateful-writes=0'],
+    ['--remote-stateful-writes', '--remote-stateful-writes=false']]) {
+    const rawArgs = ['--remote-read-write', ...flags];
+    await expect(serveHttp.run!({ args: parse(rawArgs), rawArgs, cmd: serveHttp } as any))
+      .rejects.toThrow(/Invalid --remote-stateful-writes/);
+  }
+});
+
 it.each([{}, { 'remote-read-only': true }])('rejects remote sessions without remote writes: %o', async mode => {
   await expect(serveHttp.run!({
     args: { _: [], ...mode, 'remote-sessions': true }, rawArgs: [], cmd: serveHttp,
@@ -93,7 +116,10 @@ it.each([
   ['remote-read-write', true, true, false],
   ['remote-read-only', false, false, true],
   ['remote-read-write', true, true, true],
-] as const)('selects %s with writes=%s sessions=%s personalContext=%s before starting the local control plane', async (mode, allowWrites, allowSessions, personalContext) => {
+  ['remote-read-write', true, false, false, true],
+  ['remote-read-write', true, true, true, true],
+  ['remote-read-write', true, false, false, false],
+] as const)('selects %s with writes=%s sessions=%s personalContext=%s before starting the local control plane', async (mode, allowWrites, allowSessions, personalContext, stateful?: boolean) => {
   const root = mkdtempSync(join(tmpdir(), 'mx-startup-mode-'));
   try {
     const data = join(root, 'data');
@@ -110,7 +136,7 @@ it.each([
     vi.stubEnv('MEMORIX_REMOTE_DATA_DIR', data);
     vi.stubEnv('MEMORIX_REMOTE_ACCESS_DIR', access);
     await expect(serveHttp.run!({ args: { _: [], [mode]: true, 'remote-sessions': allowSessions,
-      'remote-personal': personalContext, 'remote-personal-context': personalContext }, rawArgs: [], cmd: serveHttp } as any))
+      'remote-personal': personalContext, 'remote-personal-context': personalContext, 'remote-stateful-writes': stateful }, rawArgs: [], cmd: serveHttp } as any))
       .rejects.toThrow('unexpected listener');
     const handlerOptions = vi.mocked(createRemoteMcpHandler).mock.calls[0][0];
     expect(handlerOptions).toMatchObject({ dataDir: data, accessDir: access });
@@ -121,6 +147,8 @@ it.each([
     }
     if (allowWrites) expect(handlerOptions).toMatchObject({ allowWrites: true });
     else expect(handlerOptions).not.toHaveProperty('allowWrites');
+    if (stateful) expect(handlerOptions).toMatchObject({ allowStatefulWrites: true });
+    else expect(handlerOptions).not.toHaveProperty('allowStatefulWrites');
     if (allowSessions) expect(handlerOptions).toMatchObject({ allowSessions: true });
     else expect(handlerOptions).not.toHaveProperty('allowSessions');
   } finally {

@@ -12,12 +12,14 @@ interface RemoteListenerOptions {
   timeoutMs: number;
   maxSessions: number;
   allowWrites?: boolean;
+  allowStatefulWrites?: boolean;
   allowSessions?: boolean;
   allowPersonal?: boolean;
   allowPersonalContext?: boolean;
 }
 
-export async function startRemoteMcp({ host, port: rawPort, timeoutMs, maxSessions, allowWrites, allowSessions, allowPersonal, allowPersonalContext }: RemoteListenerOptions) {
+export async function startRemoteMcp({ host, port: rawPort, timeoutMs, maxSessions, allowWrites, allowStatefulWrites, allowSessions, allowPersonal, allowPersonalContext }: RemoteListenerOptions) {
+  if (allowStatefulWrites && !allowWrites) throw new Error('Stateful writes require remote writes.');
   if (allowPersonalContext && !allowPersonal) throw new Error('Remote personal context requires personal access.');
   if (allowSessions && !allowWrites) throw new Error('Remote sessions require remote writes.');
   if (!isLoopbackHost(host)) throw new Error('Remote reads require a loopback listener and protected forwarding.');
@@ -36,6 +38,7 @@ export async function startRemoteMcp({ host, port: rawPort, timeoutMs, maxSessio
   const remote = createRemoteMcpHandler({
     dataDir, accessDir, timeoutMs, maxSessions,
     ...(allowWrites ? { allowWrites: true } : {}),
+    ...(allowStatefulWrites === true ? { allowStatefulWrites: true } : {}),
     ...(allowSessions ? { allowSessions: true } : {}),
     ...(allowPersonal ? { allowPersonal: true } : {}),
     ...(allowPersonalContext ? { allowPersonalContext: true } : {}),

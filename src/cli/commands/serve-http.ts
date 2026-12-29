@@ -185,6 +185,11 @@ export default defineCommand({
       description: 'Serve device-authorized project reads and writes on /mcp (loopback only)',
       default: false,
     },
+    'remote-stateful-writes': {
+      type: 'boolean',
+      description: 'Also offer project observation writes to authorized stateful MCP clients with --remote-read-write',
+      default: false,
+    },
     'remote-personal-context': {
       type: 'boolean',
       description: 'Offer read-only personal task context with --remote-personal',
@@ -222,6 +227,14 @@ export default defineCommand({
     if (args['remote-read-only'] && args['remote-read-write']) {
       throw new Error('--remote-read-only and --remote-read-write cannot be used together.');
     }
+    // A malformed boolean can be parsed as true plus a positional argument.
+    const stateful = args['remote-stateful-writes'];
+    if (stateful !== undefined && (typeof stateful !== 'boolean' || (stateful && args._.length))) {
+      throw new Error('Invalid --remote-stateful-writes. Use a single boolean flag.');
+    }
+    if (stateful && args['remote-read-write'] !== true) {
+      throw new Error('--remote-stateful-writes requires --remote-read-write.');
+    }
     if (args['remote-personal-context'] && !args['remote-personal']) {
       throw new Error('--remote-personal-context requires --remote-personal.');
     }
@@ -242,6 +255,7 @@ export default defineCommand({
         timeoutMs: parseSessionTimeoutMs(process.env.MEMORIX_SESSION_TIMEOUT_MS),
         maxSessions: parseMaxHttpSessions(process.env.MEMORIX_MAX_HTTP_SESSIONS),
         ...(args['remote-read-write'] ? { allowWrites: true } : {}),
+        ...(stateful ? { allowStatefulWrites: true } : {}),
         ...(args['remote-personal'] ? { allowPersonal: true } : {}),
         ...(args['remote-personal-context'] ? { allowPersonalContext: true } : {}),
         ...(args['remote-sessions'] ? { allowSessions: true } : {}),

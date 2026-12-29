@@ -31,9 +31,26 @@ interface Options extends RemoteReadConfig {
   maxSessions: number;
   now?: () => number;
   allowWrites?: boolean;
+  allowStatefulWrites?: boolean;
   allowSessions?: boolean;
   allowPersonal?: boolean;
   allowPersonalContext?: boolean;
+}
+
+const operationTool: Tool = {
+  name: 'memorix_operation',
+  description: 'Store, resolve or archive project observations, or look up a committed operation by ID. Reuse the same operationId when retrying.',
+  inputSchema: z.toJSONSchema(operationInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema'],
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+};
+
+async function operationCall(config: Options, token: string, origin: string, args: unknown, signal: AbortSignal) {
+  // Both transports recheck the device write grant inside each operation, including lock retries.
+  const result = await waitForRemoteLock(signal, attempt => runRemoteOperation(config, token, origin, args, attempt));
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+    structuredContent: { ...result }, isError: !result.ok,
+  };
 }
 
 const personalTool: Tool = {
@@ -99,9 +116,11 @@ function fail(res: ServerResponse, status: number, message: string): void {
 // The legacy transport retains the origin. Each call supplies its own device grant.
 function legacyServer(config: Options, origin: string) {
   const server = new Server(getMcpServerInfo(), { capabilities: { tools: {} } });
+  const statefulWrites = config.allowWrites === true && config.allowStatefulWrites === true;
   server.setRequestHandler(ListToolsRequestSchema, (_, extra) => {
     const token = extra.authInfo?.token ?? '';
     const available = [...tools];
+    if (statefulWrites && withRemoteWriteGrant(config.accessDir, token, origin, () => true)) available.push(operationTool);
     if (sessionEnabled(config, token, origin)) available.push(sessionTool);
     if (personalEnabled(config, token, origin)) {
       available.push(personalTool);
@@ -111,6 +130,9 @@ function legacyServer(config: Options, origin: string) {
   });
   server.setRequestHandler(CallToolRequestSchema, ({ params }, extra) => {
     const token = extra.authInfo?.token ?? '';
+    if (params.name === operationTool.name && statefulWrites) {
+      return operationCall(config, token, origin, params.arguments, extra.signal);
+    }
     if (params.name === personalContextTool.name && config.allowPersonal && config.allowPersonalContext) {
       return personalContextCall(config, token, origin, params.arguments, extra.signal);
     }
@@ -184,19 +206,12 @@ export function createRemoteMcpHandler(options: Options) {
           annotations: sessionTool.annotations,
         }, async (args, request) => sessionCall(options, token, origin, args, request.mcpReq.signal));
       }
-      operationSchema ??= fromJsonSchema(z.toJSONSchema(operationInput, { target: 'draft-7', io: 'input' }) as Tool['inputSchema']);
-      server.registerTool('memorix_operation', {
-        description: 'Store, resolve or archive project observations, or look up a committed operation by ID.',
+      operationSchema ??= fromJsonSchema(operationTool.inputSchema);
+      server.registerTool(operationTool.name, {
+        description: operationTool.description,
         inputSchema: operationSchema,
-        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-      }, async (args, request) => {
-        const result = await waitForRemoteLock(request.mcpReq.signal,
-          attempt => runRemoteOperation(options, token, origin, args, attempt));
-        return {
-          content: [{ type: 'text' as const, text: JSON.stringify(result) }],
-          structuredContent: { ...result }, isError: !result.ok,
-        };
-      });
+        annotations: operationTool.annotations,
+      }, async (args, request) => operationCall(options, token, origin, args, request.mcpReq.signal));
     }
     return server;
   }, { legacy: 'reject', responseMode: 'auto' }));
@@ -274,7 +289,7 @@ export function createRemoteMcpHandler(options: Options) {
           !personalEnabled(options, credential, origin)) return fail(res, 403, 'Personal access denied');
       if (message?.method === 'tools/call' && message.params?.name === sessionTool.name &&
           !sessionEnabled(options, credential, origin)) return fail(res, 403, 'Session access denied');
-      if (message?.method === 'tools/call' && message.params?.name === 'memorix_operation' &&
+      if (message?.method === 'tools/call' && message.params?.name === operationTool.name &&
           (!options.allowWrites || !withRemoteWriteGrant(options.accessDir, credential, origin, () => true))) {
         return fail(res, 403, 'Write access denied');
       }
