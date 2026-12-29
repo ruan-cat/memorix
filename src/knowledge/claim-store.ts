@@ -81,8 +81,11 @@ function evidenceKey(input: Omit<ClaimEvidenceRef, 'id' | 'claimId' | 'createdAt
  * class only preserves records and their audit trail atomically.
  */
 export class ClaimStore {
-  private db: any = null;
-  readonly feedback = new MemoryFeedbackStore();
+  readonly feedback: MemoryFeedbackStore;
+
+  constructor(private db: ReturnType<typeof getDatabase> = null) {
+    this.feedback = new MemoryFeedbackStore(db);
+  }
 
   async init(dataDir: string): Promise<void> {
     this.db = getDatabase(dataDir);

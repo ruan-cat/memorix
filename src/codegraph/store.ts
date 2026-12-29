@@ -201,8 +201,10 @@ function snapshotIsIncomplete(snapshot: CodeStateSnapshot): boolean {
 }
 
 export class CodeGraphStore {
-  private db: any = null;
-  private dataDir: string | null = null;
+  constructor(
+    private db: ReturnType<typeof getDatabase> = null,
+    private dataDir: string | null = null,
+  ) {}
 
   async init(dataDir: string): Promise<void> {
     this.dataDir = dataDir;

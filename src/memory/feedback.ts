@@ -19,7 +19,7 @@ export { observationIdFromRef };
  * projection rebuilt from non-revoked events, so undo never destroys audit truth.
  */
 export class MemoryFeedbackStore {
-  private db: any = null;
+  constructor(private db: ReturnType<typeof getDatabase> = null) {}
 
   async init(dataDir: string): Promise<void> {
     this.db = getDatabase(dataDir);

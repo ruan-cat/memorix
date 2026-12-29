@@ -140,9 +140,9 @@ export function enqueueKnowledgeFollowups(input: {
   includeCompile?: boolean;
   workspaceMode?: 'local' | 'versioned';
   allowVersionedWrite?: boolean;
-  queue?: MaintenanceQueue;
+  queue?: { enqueue(job: Parameters<MaintenanceQueue['enqueue']>[0]): void };
 }): void {
-  const queue = queueFor(input);
+  const queue = input.queue ?? new MaintenanceJobStore(input.dataDir);
   const payload = {
     source: input.source,
     ...(input.workspaceMode ? { workspaceMode: input.workspaceMode } : {}),

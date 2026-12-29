@@ -153,6 +153,14 @@ export async function bindObservationToCode(
   store: CodeGraphStore,
   obs: BindableObservation,
 ): Promise<ObservationCodeRef[]> {
+  return bindObservationToCodeInTransaction(store, obs);
+}
+
+/** The remote writer must not yield between projecting a source and acknowledging its job. */
+export function bindObservationToCodeInTransaction(
+  store: CodeGraphStore,
+  obs: BindableObservation,
+): ObservationCodeRef[] {
   const refs = resolveObservationCodeRefs(obs, createStoreLookup(store, obs.projectId));
   store.replaceObservationRefs(obs.projectId, obs.id, refs);
   return refs;

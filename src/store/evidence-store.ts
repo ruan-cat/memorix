@@ -92,7 +92,7 @@ const sharedCard = `(evidence_cards.candidate_kind <> 'observation' OR EXISTS (
 
 /** SQLite-backed provenance cards used by MCP, CLI, and Dashboard surfaces. */
 export class EvidenceCardStore {
-  private db: any = null;
+  constructor(private db: ReturnType<typeof getDatabase> = null) {}
 
   async init(dataDir: string): Promise<void> {
     this.db = retrySqliteBusySync(() => getDatabase(dataDir), 'EvidenceCardStore init');
