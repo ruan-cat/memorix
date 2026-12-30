@@ -20,6 +20,7 @@
  *   { "transport": "http", "url": "http://localhost:3211/mcp" }
  */
 
+import { coalesceStoreOpens } from '../../server/store-open.js';
 import { defineCommand } from 'citty';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { getHeapStatistics } from 'node:v8';
@@ -165,6 +166,7 @@ export default defineCommand({
     description: 'Start the shared Memorix MCP control plane over HTTP',
   },
   args: {
+    'managed-logs': { type: 'boolean', default: false, description: 'Rotate managed background console logs' },
     port: {
       type: 'string',
       description: 'HTTP port to listen on (default: 3211)',
@@ -264,6 +266,20 @@ export default defineCommand({
 
     // This object belongs to the listener, never a session or a pooled runtime.
     const vectorBudget = { remaining: parseVectorBackfillLimit(args['vector-backfill-limit']) };
+
+    if (args['managed-logs']) {
+      const { directBackgroundLogs } = await import('../../runtime/rolling-log.js');
+      const { join } = await import('node:path');
+      const { homedir } = await import('node:os');
+      const { retiredLog } = await import('../../runtime/resource-files.js');
+      const { resourcePolicy } = await import('../../config/resources.js');
+      const home = process.env.HOME || process.env.USERPROFILE || homedir();
+      if (resourcePolicy().autoClean) {
+        retiredLog(home, true);
+        setInterval(() => retiredLog(home, true), 86_400_000).unref();
+      }
+        directBackgroundLogs(join(home, '.memorix', 'background.log'), resourcePolicy().logBytes);
+    }
     const { createServer } = await import('node:http');
     const { randomUUID } = await import('node:crypto');
     const { StreamableHTTPServerTransport } = await import(
@@ -376,7 +392,7 @@ export default defineCommand({
       }
     }
 
-    async function getTeamStore(dataDir: string) {
+    const getTeamStore = coalesceStoreOpens(async (dataDir: string) => {
       const existing = teamStoreCache.get(dataDir);
       if (existing) {
         cacheSet(teamStoreCache, dataDir, existing, MAX_STORE_CACHE_ENTRIES);
@@ -396,7 +412,7 @@ export default defineCommand({
         lease.release();
         throw error;
       }
-    }
+    });
 
     // TeamStore is resolved per MCP session/project. Sharing one mutable
     // singleton here made project A's coordination state visible to project B
@@ -980,7 +996,7 @@ export default defineCommand({
       return { projectId: requestedId, projectName: name, dataDir };
     }
 
-    async function getDashboardObservationStore(dataDir: string): Promise<ObservationStore> {
+    const getDashboardObservationStore = coalesceStoreOpens(async (dataDir: string): Promise<ObservationStore> => {
       const cached = dashboardObservationStores.get(dataDir);
       if (cached) {
         cacheSet(dashboardObservationStores, dataDir, cached, MAX_STORE_CACHE_ENTRIES);
@@ -1002,7 +1018,7 @@ export default defineCommand({
         lease.release();
         throw error;
       }
-    }
+    });
 
     async function loadDashboardObservations(dataDir: string) {
       const store = await getDashboardObservationStore(dataDir);
@@ -1879,6 +1895,7 @@ export default defineCommand({
       await listenPromise;
     } catch (error) {
       console.error(`[memorix] HTTP server failed to listen on ${host}:${port}: ${error instanceof Error ? error.message : String(error)}`);
+      await Promise.all([getTeamStore.stop(), getDashboardObservationStore.stop()]);
       for (const store of dashboardObservationStores.values()) {
         try { store.close(); } catch { /* best-effort */ }
       }
@@ -1977,6 +1994,7 @@ export default defineCommand({
         try { unlinkSync(memorixDir + '/background.ready'); } catch { /* ok */ }
         try { unlinkSync(memorixDir + '/background.heartbeat'); } catch { /* ok */ }
       } catch { /* best-effort */ }
+      await Promise.all([getTeamStore.stop(), getDashboardObservationStore.stop()]);
       for (const store of dashboardObservationStores.values()) {
         try { store.close(); } catch { /* best-effort */ }
       }

@@ -44,6 +44,8 @@ const injectedKeys = new Set<string>();
  */
 const PROTECTED_PROJECT_ENV_KEYS = new Set([
   'MEMORIX_PROJECT_ROOT',
+  'MEMORIX_SHARED_STDIO',
+  'MEMORIX_SHARED_STDIO_DEBUG',
   'MEMORIX_RERANK_CANDIDATE_LIMIT',
   'MEMORIX_MCP_MEDIA_GENERATION',
   'MEMORIX_MCP_MEDIA_TRANSCRIPTION',
@@ -183,7 +185,9 @@ export function getLoadedEnvValue(key: string): string | undefined {
 // MORSE_API_KEY             - Morse memory preset key (only when selected)
 // ATLARA_API_KEY            - Atlara memory preset key (only when selected)
 // HOPSCOTCH_API_KEY         - Hopscotch memory preset key (only when selected; agent lane inherits it when [agent] is unset)
+// ANUBIS_ROUTER_API_KEY     - Anubis Router memory preset key (only when selected; agent lane inherits it when [agent] is unset)
 // TRUSTEDROUTER_API_KEY     - TrustedRouter memory preset key (only when selected; agent lane inherits it when [agent] is unset)
+// MARTLLM_API_KEY           - MartLLM memory preset key (only when selected; agent lane inherits it when [agent] is unset)
 // MINIMAX_API_KEY           — MiniMax global image/video generation key
 // MINIMAX_CN_API_KEY        — MiniMax China-region image/video generation key
 // MINIMAX_REGION            — MiniMax region: global or cn
