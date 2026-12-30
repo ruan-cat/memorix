@@ -26,6 +26,9 @@ import { createProjectMaintenanceHandler } from './project-maintenance.js';
 const VECTOR_BACKFILL_LOCK_FILE = '.memorix-vector-backfill.lock';
 const STALE_LOCK_RECOVERY_MS = 24 * 60 * 60 * 1_000;
 const MAX_JOBS_PER_WAKE = 4;
+const MAX_VECTORS_PER_WAKE = 48;
+const WAKE_BUDGET_MS = 30_000;
+const INTER_BATCH_DELAY_MS = 50;
 
 export interface VectorBackfillRequest {
   projectId: string;
@@ -250,6 +253,12 @@ export function launchDetachedVectorBackfill(
 
 /** Run one durable vector-backfill job without sharing the CLI event loop. */
 export async function executeVectorBackfill(request: VectorBackfillRequest) {
+  // Charge startup to the same monotonic budget as the batches. Never abort
+  // an in-flight write or release its lease before it settles.
+  const vectorBudget = {
+    deadline: performance.now() + WAKE_BUDGET_MS,
+    remaining: MAX_VECTORS_PER_WAKE,
+  };
   initProjectRoot(request.projectRoot);
   loadDotenv(request.projectRoot);
   await initObservationStore(request.dataDir);
@@ -277,7 +286,9 @@ export async function executeVectorBackfill(request: VectorBackfillRequest) {
         : undefined);
     if (!target) return { action: 'reschedule' as const, delayMs: 30_000 };
     await prepareTarget(target);
-    return createProjectMaintenanceHandler(job.projectId, target.dataDir, target.projectRoot)(job);
+    return createProjectMaintenanceHandler(job.projectId, target.dataDir, target.projectRoot, {
+      vectorBudget,
+    })(job);
   };
 
   const worker = new MaintenanceJobWorker(
@@ -289,6 +300,12 @@ export async function executeVectorBackfill(request: VectorBackfillRequest) {
   // durable and can be picked up by a later session or wake.
   let result: Awaited<ReturnType<typeof worker.runOnce>> = { state: 'idle' };
   for (let attempt = 0; attempt < MAX_JOBS_PER_WAKE; attempt++) {
+    if (vectorBudget.remaining <= 0) break;
+    if (attempt > 0) {
+      if (vectorBudget.deadline - performance.now() <= INTER_BATCH_DELAY_MS) break;
+      await new Promise(resolve => setTimeout(resolve, INTER_BATCH_DELAY_MS));
+    }
+    if (performance.now() >= vectorBudget.deadline) break;
     result = await worker.runOnce();
     if (result.state === 'idle') break;
   }
