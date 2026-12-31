@@ -157,7 +157,10 @@ export function createProjectMaintenanceHandler(
   projectId: string,
   projectDir: string,
   projectRoot?: string,
-  options: { maintenanceQueue?: MaintenanceQueue } = {},
+  options: {
+    maintenanceQueue?: MaintenanceQueue;
+    vectorBudget?: { deadline: number; remaining: number };
+  } = {},
 ): MaintenanceJobHandler {
   return async (job): Promise<MaintenanceJobRunResult> => {
     if (job.projectId !== projectId) {
@@ -607,10 +610,21 @@ export function createProjectMaintenanceHandler(
       return { action: 'complete' };
     }
 
+    // Detection and module loading can consume the remaining wake budget.
+    const budget = options.vectorBudget;
+    if (budget && (budget.remaining <= 0 || performance.now() >= budget.deadline)) {
+      return { action: 'reschedule', delayMs: VECTOR_RETRY_DELAY_MS, resetAttempts: true };
+    }
+    const requested = vectorBatchSize(job.payload);
+    const limit = budget ? Math.min(requested, budget.remaining) : requested;
+    // Reserve before dispatch so a thrown batch cannot spend its allowance twice.
+    // Only unattempted slots are refundable; failed vectors still count.
+    if (budget) budget.remaining -= limit;
     const result = await backfillVectorEmbeddings({
-      projectId,
-      limit: vectorBatchSize(job.payload),
+      projectId, limit,
+      ...(budget ? { deadline: budget.deadline } : {}),
     });
+    if (budget) budget.remaining += limit - result.attempted;
     const after = getVectorStatus(projectId);
     if (after.missing === 0) {
       resolveSupersededVectorFailures(projectDir, projectId);
@@ -652,7 +666,7 @@ export function createProjectMaintenanceHandler(
     const payload = withoutVectorBackfillFailureStreak(job.payload);
     return {
       action: 'reschedule',
-      delayMs: result.attempted === 0 ? VECTOR_RETRY_DELAY_MS : 0,
+      delayMs: result.attempted === 0 || (budget && result.failed > 0) ? VECTOR_RETRY_DELAY_MS : 0,
       resetAttempts: result.succeeded > 0,
       progress: {
         attempted: result.attempted,

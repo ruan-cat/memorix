@@ -1121,6 +1121,8 @@ async function getCachedEmbeddings(texts: string[]): Promise<(number[] | null)[]
  * Skips observations already in the index (idempotent).
  */
 export interface HydrateIndexOptions {
+  /** Monotonic cutoff for detached preparation only. */
+  deadline?: number;
   /** Do not issue an API dimension probe while building the startup index. */
   allowNetworkProbe?: boolean;
   /** Attach cached vectors after lexical hydration instead of awaiting cache I/O. */
@@ -1153,6 +1155,7 @@ function isCompatibleCachedVector(vector: number[] | null): vector is number[] {
 async function attachCachedVectors(
   database: AnyOrama,
   observations: any[],
+  deadline?: number,
 ): Promise<void> {
   const semanticDataDir = (await import('../memory/observations.js')).getObservationDataDir();
   const semanticProfile = getActiveSemanticIndexProfile();
@@ -1161,6 +1164,7 @@ async function attachCachedVectors(
     : null;
   const batchSize = 200;
   for (let start = 0; start < observations.length; start += batchSize) {
+    if (deadline != null && performance.now() >= deadline) return;
     // Keep cache lookup and the temporary vector array bounded to one batch.
     const batch = observations.slice(start, start + batchSize);
     const cachedVectors = await getCachedEmbeddings(batch.map(observationEmbeddingText));
@@ -1211,6 +1215,7 @@ export async function hydrateIndex(
   let inserted = 0;
   const hydrationBatchSize = 200;
   for (let start = 0; start < observations.length; start += hydrationBatchSize) {
+    if (options.deadline != null && performance.now() >= options.deadline) return inserted;
     const batchObservations = observations.slice(start, start + hydrationBatchSize)
       .filter((observation) => observation && observation.id && observation.projectId)
       .filter((observation) => !getByID(database, makeOramaObservationId(observation.projectId, observation.id)));
@@ -1287,7 +1292,7 @@ export async function hydrateIndex(
   deferredCachedVectorHydration = options.skipCachedVectors
     ? null
     : deferCachedVectors
-      ? attachCachedVectors(database, observations).catch(() => {})
+      ? attachCachedVectors(database, observations, options.deadline).catch(() => {})
     : null;
   return inserted;
 }
@@ -1298,11 +1303,12 @@ export async function hydrateIndex(
  */
 export async function hydrateIndexForStartup(
   observations: any[],
-  options: Pick<HydrateIndexOptions, 'skipCachedVectors'> = {},
+  options: Pick<HydrateIndexOptions, 'skipCachedVectors' | 'deadline'> = {},
 ): Promise<number> {
   return hydrateIndex(observations, {
     allowNetworkProbe: false,
     deferCachedVectors: true,
+    deadline: options.deadline,
     skipCachedVectors: options.skipCachedVectors,
   });
 }

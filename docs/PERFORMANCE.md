@@ -230,6 +230,14 @@ crash must be reconciled before a dangerous retry.
   into the agent process. Management actions such as export, retention, and
   detail views may intentionally load the requested full/project slice.
 
+### Detached vector backfill
+
+A write can wake a project-scoped worker. The worker checks a 30-second monotonic budget from preparation onward, takes at most four queue turns and reserves at most 48 vector attempts, including failures. It waits 50 ms between turns. This is a dispatch budget. An in-flight provider call or database operation can finish later.
+
+Unfinished ready work yields for five seconds on budget exhaustion or partial progress with failures. All-failure batches retain exponential retry starting at one minute after completion. These are eligibility times, not timers that start a new process. A later write or maintenance wake is still needed. Large backlogs can take several wakes.
+
+The rolling `vector-backfill.log` in the data directory records trigger, project scope without identifiers, preparation and execution times, attempt count, pending work and stop reason. A contended launcher yields without claiming another project's job. Queue counts alone do not measure provider calls.
+
 ## Large-Store Release Gate
 
 2026-11-05 Windows/Node 22 offline run at 40,000 seeded records: seed and

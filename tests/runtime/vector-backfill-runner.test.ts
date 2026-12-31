@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   launchDetachedVectorBackfill,
+  releaseVectorBackfillLock,
   parseVectorBackfillRequest,
   resolveVectorBackfillRunnerPath,
 } from '../../src/runtime/vector-backfill-runner.js';
@@ -135,8 +136,17 @@ describe('detached vector backfill runner', () => {
     })).toBe(false);
     expect(spawn).toHaveBeenCalledOnce();
 
-    closeHandlers[0]?.();
-    try { unlinkSync(lockPath); } catch { /* released by close handler */ }
+    try {
+      const next = { parentPid: process.pid, childPid: 54321, startedAt: Date.now(), projectId: 'next' };
+      writeFileSync(lockPath, JSON.stringify(next));
+      closeHandlers[0]?.();
+      expect(JSON.parse(readFileSync(lockPath, 'utf8'))).toEqual(next);
+      writeFileSync(lockPath, '');
+      releaseVectorBackfillLock(lockPath);
+      expect(existsSync(lockPath)).toBe(true);
+    } finally {
+      try { unlinkSync(lockPath); } catch { /* already released */ }
+    }
   });
 
   it.each([
@@ -194,6 +204,7 @@ describe('detached vector backfill runner', () => {
       const { initObservations } = await import('../../src/memory/observations.js');
       expect(initObservations).toHaveBeenCalledWith(request.dataDir, { backfillProjectId: request.projectId });
       expect(prepareSearchIndex).toHaveBeenCalledWith({
+        deadline: expect.any(Number),
         awaitMissingVectors: true,
         requirePersistentVectors: required,
       });

@@ -1690,7 +1690,7 @@ export async function waitForMissingVectorDetection(): Promise<void> {
 }
 
 export async function prepareSearchIndex(
-  options: { skipCachedVectors?: boolean; awaitMissingVectors?: boolean; requirePersistentVectors?: boolean } = {},
+  options: { skipCachedVectors?: boolean; awaitMissingVectors?: boolean; requirePersistentVectors?: boolean; deadline?: number } = {},
 ): Promise<number> {
   if (searchIndexPrepared) {
     if (options.awaitMissingVectors) await waitForMissingVectorDetection();
@@ -1738,7 +1738,10 @@ export async function prepareSearchIndex(
 
   const count = await hydrateIndexForStartup(observations as unknown as any[], {
     skipCachedVectors: options.skipCachedVectors,
+    ...(options.deadline != null ? { deadline: options.deadline } : {}),
   });
+  const expired = () => options.deadline != null && performance.now() >= options.deadline;
+  if (expired()) return count;
   if (count === 0) {
     searchIndexPrepared = true;
     return 0;
@@ -1754,6 +1757,7 @@ export async function prepareSearchIndex(
     ) {
       return;
     }
+    if (expired()) return;
     clearVectorMissingIds();
     if (!isEmbeddingExplicitlyDisabled()) {
       const persistedSemanticIds = await getPersistentSemanticVectorIds(hydratedProjectDir).catch(() => null);
@@ -1767,6 +1771,7 @@ export async function prepareSearchIndex(
       }
       const projectsWithMissingVectors = new Set<string>();
       for (const obs of observations) {
+        if (expired()) return;
         // Queue ALL statuses for vector backfill — status filtering happens at query time,
         // not at index time. Omitting non-active observations here would permanently
         // exclude resolved/archived memories from hybrid search after restart.
@@ -1891,6 +1896,7 @@ export async function probeSearchIndex(projectId: string): Promise<string> {
 export async function backfillVectorEmbeddings(options: {
   projectId?: string;
   limit?: number;
+  deadline?: number;
 } = {}): Promise<{
   attempted: number;
   succeeded: number;
@@ -1921,6 +1927,7 @@ export async function backfillVectorEmbeddings(options: {
   };
 
   const store = loadedObservationStore;
+  let attempted = ids.length;
   async function processPage(ids: number[]) {
     const candidates: Array<{ id: number; observation: Observation; text: string; revision?: VectorRevision }> = [];
     for (const id of ids) {
@@ -1943,6 +1950,11 @@ export async function backfillVectorEmbeddings(options: {
     let embeddings: number[][] | null = null;
     try {
       const provider = await getEmbeddingProvider();
+      // Provider setup may itself take the rest of a detached wake.
+      if (options.deadline != null && performance.now() >= options.deadline) {
+        attempted -= ids.length;
+        return;
+      }
       if (!provider) {
         if (isEmbeddingExplicitlyDisabled()) {
           for (const candidate of candidates) clearVectorMissing(candidate.id);
@@ -2061,7 +2073,7 @@ export async function backfillVectorEmbeddings(options: {
   } finally {
     vectorBackfillRunning = false;
     lastVectorBackfill = {
-      attempted: ids.length,
+      attempted,
       succeeded,
       failed,
       ...(lastFailure ? { lastError: lastFailure } : {}),
@@ -2070,7 +2082,7 @@ export async function backfillVectorEmbeddings(options: {
   }
 
   return {
-    attempted: ids.length,
+    attempted,
     succeeded,
     failed,
     ...(lastFailure ? { lastError: lastFailure } : {}),

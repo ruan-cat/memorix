@@ -76,6 +76,20 @@ describe('text edits to existing vector keys', () => {
       expect(await restart()).toEqual([1]);
     },
   );
+  it('does not dispatch or clear a pending edit after the wake deadline', async () => {
+    await getObservationStore().update(edited);
+    expect(await restart()).toEqual([1]);
+    expect(await backfillVectorEmbeddings({
+      projectId: 'project', limit: 1, deadline: performance.now() - 1,
+    })).toMatchObject({ attempted: 0, succeeded: 0, failed: 0 });
+    expect(mocks.embed).not.toHaveBeenCalled();
+    expect(await restart()).toEqual([1]);
+    mocks.write.mockImplementationOnce(async (_dir, record) => record.revision.markPersisted());
+    expect(await backfillVectorEmbeddings({ projectId: 'project' })).toMatchObject({ attempted: 1, succeeded: 1 });
+    expect(await restart()).toEqual([]);
+    expect(mocks.embed).toHaveBeenCalledOnce();
+  });
+
   it('keeps failed writes pending across restarts in lazy mode', async () => {
     vi.stubEnv('MEMORIX_ORAMA_HYDRATION_THRESHOLD', '1');
     await getObservationStore().update(edited);

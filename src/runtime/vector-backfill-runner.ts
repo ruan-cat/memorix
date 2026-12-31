@@ -21,6 +21,28 @@ import { closeAllDatabases } from '../store/sqlite-db.js';
 import { isSemanticIndexAvailable, semanticIndexEnabled } from '../search/semantic-index.js';
 import { MaintenanceJobStore, MaintenanceJobWorker } from './maintenance-jobs.js';
 import { createProjectMaintenanceHandler } from './project-maintenance.js';
+import { rollingLog } from './rolling-log.js';
+
+const MAX_JOBS_PER_WAKE = 4;
+const MAX_VECTORS_PER_WAKE = 48;
+const WAKE_BUDGET_MS = 30_000;
+const INTER_BATCH_DELAY_MS = 50;
+const YIELD_MS = 5_000;
+
+type WakeReason = 'contended' | 'idle' | 'completed' | 'time' | 'attempts' | 'turns' | 'retry' | 'no-progress' | 'partial' | 'failed';
+interface WakeReceipt {
+  trigger: 'write' | 'maintenance';
+  scope: 'project';
+  reason: WakeReason;
+  preparationMs: number;
+  executionMs: number;
+  attempted: number;
+  pending: boolean;
+}
+
+function recordWake(dataDir: string, receipt: WakeReceipt): void {
+  rollingLog(path.join(dataDir, 'vector-backfill.log'), 256 * 1024).end(JSON.stringify(receipt) + '\n');
+}
 
 const VECTOR_BACKFILL_LOCK_FILE = '.memorix-vector-backfill.lock';
 const STALE_LOCK_RECOVERY_MS = 24 * 60 * 60 * 1_000;
@@ -155,9 +177,11 @@ function acquireVectorBackfillLock(
       } finally {
         closeSync(fd);
       }
+      let childPid: number | undefined;
       return {
         path: lockPath,
         setChildPid(pid: number) {
+          childPid = pid;
           try {
             writeVectorBackfillLock(lockPath, { ...initial, childPid: pid });
           } catch {
@@ -166,6 +190,9 @@ function acquireVectorBackfillLock(
           }
         },
         release() {
+          const current = readVectorBackfillLock(lockPath);
+          if (!current || current.startedAt !== initial.startedAt || current.parentPid !== initial.parentPid
+            || (current.childPid != null && current.childPid !== childPid)) return;
           try { unlinkSync(lockPath); } catch { /* already released */ }
         },
       };
@@ -195,7 +222,7 @@ function acquireVectorBackfillLock(
 export function releaseVectorBackfillLock(lockPath = process.env.MEMORIX_VECTOR_BACKFILL_LOCK): void {
   if (!lockPath) return;
   const lock = readVectorBackfillLock(lockPath);
-  if (lock && lock.childPid !== process.pid) return;
+  if (!lock || lock.childPid !== process.pid) return;
   try { unlinkSync(lockPath); } catch { /* already released */ }
 }
 
@@ -213,7 +240,14 @@ export function launchDetachedVectorBackfill(
   if (!exists(runnerPath)) return false;
 
   const lock = acquireVectorBackfillLock(request.dataDir, request.projectId, options.lockPath);
-  if (!lock) return false;
+  if (!lock) {
+    // The caller persisted the project job before attempting to launch.
+    recordWake(request.dataDir, {
+      trigger: 'write', scope: 'project', reason: 'contended', preparationMs: 0,
+      executionMs: 0, attempted: 0, pending: true,
+    });
+    return false;
+  }
 
   try {
     const child = (options.spawn ?? spawn)(process.execPath, [runnerPath], {
@@ -246,30 +280,67 @@ export function launchDetachedVectorBackfill(
   }
 }
 
-/** Run one durable vector-backfill job without sharing the CLI event loop. */
-export async function executeVectorBackfill(request: VectorBackfillRequest) {
+/** Bound a detached wake, never interrupting a write already in flight. */
+export async function executeVectorBackfill(
+  request: VectorBackfillRequest,
+  report?: (receipt: WakeReceipt) => void,
+) {
   if (!isNonEmptyString(request.projectId)) throw new Error('Missing vector backfill project');
+  const start = performance.now();
+  const vectorBudget = { deadline: start + WAKE_BUDGET_MS, remaining: MAX_VECTORS_PER_WAKE };
+  const expired = () => performance.now() >= vectorBudget.deadline;
   initProjectRoot(request.projectRoot);
   loadDotenv(request.projectRoot);
   await initObservationStore(request.dataDir);
-  await initObservations(request.dataDir, { backfillProjectId: request.projectId });
-  const requirePersistentVectors = semanticIndexEnabled() && await isSemanticIndexAvailable();
-  await prepareSearchIndex({
-    awaitMissingVectors: true,
-    requirePersistentVectors,
-  });
-
   const queue = new MaintenanceJobStore(request.dataDir);
-  // Scope the atomic claim itself. Filtering afterwards would lease other projects' jobs.
+  if (!expired()) await initObservations(request.dataDir, { backfillProjectId: request.projectId });
+  const requirePersistentVectors = !expired() && semanticIndexEnabled() && await isSemanticIndexAvailable();
+  if (!expired()) {
+    await prepareSearchIndex({ awaitMissingVectors: true, requirePersistentVectors, deadline: vectorBudget.deadline });
+  }
+
+  const prepared = performance.now();
   const worker = new MaintenanceJobWorker(
     queue,
-    createProjectMaintenanceHandler(request.projectId, request.dataDir, request.projectRoot),
+    createProjectMaintenanceHandler(request.projectId, request.dataDir, request.projectRoot, { vectorBudget }),
     { projectId: request.projectId, kinds: ['vector-backfill'] },
   );
   let result: Awaited<ReturnType<typeof worker.runOnce>> = { state: 'idle' };
-  while (true) {
+  let reason: WakeReason = 'turns';
+  for (let turn = 0; turn < MAX_JOBS_PER_WAKE; turn++) {
+    if (turn > 0) {
+      if (vectorBudget.deadline - performance.now() <= INTER_BATCH_DELAY_MS) {
+        reason = 'time';
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, INTER_BATCH_DELAY_MS));
+    }
+    if (expired()) { reason = 'time'; break; }
+    const before = vectorBudget.remaining;
     result = await worker.runOnce();
-    if (result.state === 'idle') break;
+    if (result.state === 'idle') { reason = turn ? 'completed' : 'idle'; break; }
+    if (result.state === 'failed') { reason = 'failed'; break; }
+    if (result.job?.status === 'retry') { reason = 'retry'; break; }
+    if (expired()) { reason = 'time'; break; }
+    if (result.job?.progress?.failed) { reason = 'partial'; break; }
+    if (!vectorBudget.remaining) { reason = 'attempts'; break; }
+    if (result.state === 'rescheduled' && before === vectorBudget.remaining) {
+      reason = 'no-progress';
+      break;
+    }
+  }
+
+  if (reason === 'time' || reason === 'turns' || reason === 'attempts' || reason === 'no-progress' || reason === 'partial') {
+    queue.deferVectorBackfill(request.projectId, YIELD_MS);
+  }
+  if (report) {
+    const pending = queue.hasVectorBackfill(request.projectId);
+    report({
+      trigger: process.env.MEMORIX_VECTOR_BACKFILL_LOCK ? 'write' : 'maintenance',
+      scope: 'project', reason: !pending && result.state === 'completed' ? 'completed' : reason,
+      preparationMs: Math.round(prepared - start), executionMs: Math.round(performance.now() - prepared),
+      attempted: MAX_VECTORS_PER_WAKE - vectorBudget.remaining, pending,
+    });
   }
   return result;
 }
@@ -285,14 +356,28 @@ async function readStdin(): Promise<string> {
 }
 
 export async function main(): Promise<void> {
+  let standalone: VectorBackfillLockHandle | undefined;
   try {
     const raw = process.env.MEMORIX_VECTOR_BACKFILL_REQUEST ?? await readStdin();
-    await executeVectorBackfill(parseVectorBackfillRequest(raw));
+    const request = parseVectorBackfillRequest(raw);
+    // A direct maintenance invocation has no launcher to reserve the shared lock.
+    if (!process.env.MEMORIX_VECTOR_BACKFILL_LOCK) {
+      standalone = acquireVectorBackfillLock(request.dataDir, request.projectId);
+      if (!standalone) {
+        recordWake(request.dataDir, {
+          trigger: 'maintenance', scope: 'project', reason: 'contended',
+          preparationMs: 0, executionMs: 0, attempted: 0, pending: true,
+        });
+        return;
+      }
+    }
+    await executeVectorBackfill(request, receipt => recordWake(request.dataDir, receipt));
   } catch (error) {
     const detail = sanitizeCredentials(error instanceof Error ? error.message : String(error));
     process.stderr.write(`[memorix] vector backfill worker failed: ${detail}\n`);
     process.exitCode = 1;
   } finally {
+    standalone?.release();
     releaseVectorBackfillLock();
     closeAllDatabases();
   }

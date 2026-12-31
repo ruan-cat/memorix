@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -100,6 +100,14 @@ it.skipIf((process.platform === 'darwin' && process.arch === 'x64') || (!process
           ], { ...options, cwd: otherRoot });
           otherId = JSON.parse(stdout).project.id;
           expect(otherId).not.toBe(project.id);
+          // Even an explicit maintenance process must yield while A holds the lock.
+          await exec(process.execPath, [runner], {
+            ...options, cwd: otherRoot,
+            env: { ...env, MEMORIX_VECTOR_BACKFILL_REQUEST: JSON.stringify({
+              projectId: otherId, projectRoot: otherRoot, dataDir: data,
+            }) },
+          });
+          expect(existsSync(lock)).toBe(true);
           expect(otherJobs()).toEqual([{ status: 'pending', attempts: 0, run_after: expect.any(Number) }]);
         }
         release();
@@ -155,6 +163,20 @@ it.skipIf((process.platform === 'darwin' && process.arch === 'x64') || (!process
       });
       expect(requests.filter(t => t.includes('Orchard ledger'))).toHaveLength(1);
       expect(otherJobs()).toMatchObject([{ status: 'completed' }]);
+      expect(existsSync(lock)).toBe(false);
+      const log = await readFile(path.join(data, 'vector-backfill.log'), 'utf8');
+      expect(log).not.toMatch(/Harbor|Orchard|Orion|fixture|memorix-cli-vector|127\.0\.0\.1/);
+      const wakes = log.trim().split('\n').map(line => JSON.parse(line));
+      expect(wakes).toEqual(expect.arrayContaining([
+        expect.objectContaining({ scope: 'project', trigger: 'write', reason: 'contended', attempted: 0, pending: true }),
+        expect.objectContaining({ trigger: 'maintenance', reason: 'contended', attempted: 0, pending: true }),
+        expect.objectContaining({ trigger: 'write', reason: 'completed', attempted: 1, pending: false }),
+        expect.objectContaining({ trigger: 'maintenance', reason: 'completed', attempted: 1, pending: false }),
+      ]));
+      for (const wake of wakes) {
+        expect(wake.preparationMs).toBeGreaterThanOrEqual(0);
+        expect(wake.executionMs).toBeGreaterThanOrEqual(0);
+      }
 
       // Neither question shares terms with the documents. A fixed ordering
       // or lexical fallback cannot satisfy both queries.

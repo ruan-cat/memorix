@@ -182,7 +182,8 @@ export class MaintenanceJobStore {
       if (existing) {
         // A vector backfill in cooldown is a circuit-breaker state. A new MCP
         // process must not pull it forward and recreate the original retry storm.
-        if (input.kind === 'vector-backfill' && existing.status === 'retry') {
+        if (input.kind === 'vector-backfill' && (existing.status === 'retry'
+          || (existing.status === 'pending' && Number(existing.run_after) > now))) {
           this.commit();
           return rowToJob(existing);
         }
@@ -272,6 +273,21 @@ export class MaintenanceJobStore {
       LIMIT ?
     `).all(...values, limit);
     return rows.map(rowToJob);
+  }
+
+  // Only postpone ready work. Never move a retry forward or modify a leased row.
+  deferVectorBackfill(projectId: string, delayMs: number, now = Date.now()): void {
+    this.db.prepare(`
+      UPDATE maintenance_jobs SET run_after = ?, updated_at = ?
+      WHERE project_id = ? AND kind = 'vector-backfill' AND status = 'pending' AND run_after <= ?
+    `).run(now + delayMs, now, projectId, now);
+  }
+
+  hasVectorBackfill(projectId: string): boolean {
+    return Boolean(this.db.prepare(`
+      SELECT 1 FROM maintenance_jobs WHERE project_id = ? AND kind = 'vector-backfill'
+        AND status IN ('pending', 'retry', 'running') LIMIT 1
+    `).get(projectId));
   }
 
   summary(projectId?: string): MaintenanceJobSummary {
@@ -658,18 +674,21 @@ export class MaintenanceJobWorker {
     this.kinds = options.kinds;
   }
 
-  async runOnce(now = Date.now()): Promise<{ state: 'idle' | 'busy' | 'completed' | 'rescheduled' | 'failed'; job?: MaintenanceJob }> {
+  async runOnce(now?: number): Promise<{ state: 'idle' | 'busy' | 'completed' | 'rescheduled' | 'failed'; job?: MaintenanceJob }> {
     if (this.running) return { state: 'busy' };
+    const claimedAt = now ?? Date.now();
     this.running = true;
     try {
       const job = this.store.claimNext({
         workerId: this.workerId,
         projectId: this.projectId,
         kinds: this.kinds,
-        now,
+        now: claimedAt,
         leaseMs: this.leaseMs,
       });
       if (!job) return { state: 'idle' };
+      // Keep injected clocks deterministic. A slow vector batch must not consume its own retry delay.
+      const finishedAt = () => job.kind === 'vector-backfill' && now == null ? Date.now() : claimedAt;
 
       if (job.kind === 'codegraph-refresh') this.activeGraphId = job.id;
       const heartbeatMs = Math.max(10, Math.floor(this.leaseMs / 3));
@@ -698,17 +717,17 @@ export class MaintenanceJobWorker {
             lastError: result.lastError,
             clearLastError: result.clearLastError,
             progress: result.progress,
-            now,
+            now: finishedAt(),
           });
           return { state: 'rescheduled', job: updated };
         }
         if (result?.progress && result.progress.remaining > 0) {
           throw new Error('maintenance job reported completion with remaining work');
         }
-        const updated = this.store.complete(job.id, this.workerId, now, result?.progress);
+        const updated = this.store.complete(job.id, this.workerId, finishedAt(), result?.progress);
         return { state: updated?.status === 'pending' ? 'rescheduled' : 'completed', job: updated };
       } catch (error) {
-        const updated = this.store.fail(job.id, this.workerId, error, now);
+        const updated = this.store.fail(job.id, this.workerId, error, finishedAt());
         return { state: 'failed', job: updated };
       } finally {
         clearInterval(heartbeat);

@@ -135,6 +135,15 @@ describe('hydrateIndex cached vectors', () => {
     expect(hasObservationVector(observation.projectId, observation.id)).toBe(true);
   });
 
+  it('does not start another hydration page once the detached deadline expires', async () => {
+    const provider = makeProvider([[0.1, 0.2, 0.3]]);
+    embedding.getEmbeddingProvider.mockResolvedValue(provider);
+    const inserted = await hydrateIndexForStartup([makeObservation(18)], { deadline: performance.now() - 1 });
+    expect(inserted).toBe(0);
+    expect(provider.embedBatch).not.toHaveBeenCalled();
+    expect(provider.getCachedEmbeddings).not.toHaveBeenCalled();
+  });
+
   it('starts cached-vector hydration on a later event-loop turn', async () => {
     const vector = [0.1, 0.2, 0.3];
     const provider = makeProvider([vector]);
