@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { WorksetEvaluationResult } from '../../src/evaluation/workset-evaluation.js';
 import { evaluateMemoryImpact, type AnswerJudge, type ImpactCase } from './memory-impact.js';
 
@@ -26,7 +27,7 @@ function isCitation(value: unknown): value is Citation {
 const key = ({ sourceId, quote }: Citation) => JSON.stringify([sourceId, quote]);
 
 // Fixture mistakes are setup errors. Malformed model output is an ungraded trial.
-function inspectCitations(fixture: CitationFixture, selection: unknown) {
+function prepareFixture(fixture: CitationFixture) {
   const sources = new Map<string, string>();
   for (const { id, text } of fixture.sources) {
     if (!nonempty(id) || !nonempty(text) || sources.has(id)) throw new Error('Invalid or duplicate source');
@@ -51,6 +52,11 @@ function inspectCitations(fixture: CitationFixture, selection: unknown) {
     if (!alternatives.some(c => visible.has(c.sourceId))) missing = true;
   }
 
+  return { sources, visible, groups, missing };
+}
+
+function inspectCitations(fixture: CitationFixture, selection: unknown) {
+  const { sources, visible, groups, missing } = prepareFixture(fixture);
   if (selection === 'insufficient') {
     return missing
       ? { status: 'insufficient', answer: 'Insufficient evidence.' } as const
@@ -100,4 +106,76 @@ export function evaluateCitedMemoryImpact(
   const answers = { withoutMemory: task.answers.withoutMemory, withMemory: check.answer };
   const result = evaluateMemoryImpact({ ...task, answers }, deterministic, judge, reverse);
   return { ...result, citationCheck };
+}
+
+interface CitationTrial {
+  task: Omit<ImpactCase, 'answers'> & { withoutMemory: string };
+  deterministic: WorksetEvaluationResult;
+  fixture: CitationFixture;
+}
+
+interface SelectionInput {
+  question: string;
+  sources: readonly { id: string; text: string }[];
+}
+
+// Resolve only handles issued for this question, even on a repeated run of the same fixture.
+function decodeSelection(value: unknown, handles: Map<string, string>) {
+  if (value == null) return { error: 'missing-selection' } as const;
+  if (value === 'insufficient') return { selection: value } as const;
+  if (!Array.isArray(value) || !value.length) return { error: 'invalid' } as const;
+  const selection: Citation[] = [];
+  for (const item of value) {
+    if (!isCitation(item) || Object.keys(item).length !== 2
+      || !Object.hasOwn(item, 'sourceId') || !Object.hasOwn(item, 'quote')) {
+      return { error: 'invalid' } as const;
+    }
+    const sourceId = handles.get(item.sourceId);
+    if (sourceId === undefined) return { error: 'out-of-scope' } as const;
+    selection.push({ sourceId, quote: item.quote });
+  }
+  return { selection };
+}
+
+export async function evaluateIsolatedCitations(
+  trials: readonly CitationTrial[],
+  select: (input: SelectionInput) => unknown,
+  judge: AnswerJudge,
+) {
+  // Reject fixture mistakes before running even the first selector.
+  const seen = new Set<string>();
+  const prepared = trials.map(({ task, deterministic, fixture }) => {
+    if (task.id !== fixture.fixtureId || task.id !== deterministic.fixtureId) {
+      throw new Error('Citation fixture mismatch');
+    }
+    if (seen.has(task.id)) throw new Error('Duplicate citation trial');
+    seen.add(task.id);
+    const { sources } = prepareFixture(fixture);
+    const handles = new Map<string, string>();
+    const visible = fixture.visibleIds.map(sourceId => {
+      const id = randomUUID();
+      handles.set(id, sourceId);
+      return { id, text: sources.get(sourceId)! };
+    });
+    return { task, deterministic, fixture, handles, visible };
+  });
+
+  const results = [];
+  for (const { task, deterministic, fixture, handles, visible } of prepared) {
+    let value: unknown;
+    try {
+      value = await select({ question: task.question, sources: visible });
+    } catch {
+      results.push({ deterministic, citationCheck: 'selection-failed' as const, impact: null });
+      continue;
+    }
+    const decoded = decodeSelection(value, handles);
+    if (decoded.error) {
+      results.push({ deterministic, citationCheck: decoded.error, impact: null });
+      continue;
+    }
+    const answers = { withoutMemory: task.withoutMemory, withMemory: decoded.selection };
+    results.push(evaluateCitedMemoryImpact({ ...task, answers }, deterministic, judge, fixture));
+  }
+  return results;
 }
